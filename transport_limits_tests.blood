@@ -1,0 +1,37 @@
+namespace torrent.transport
+
+@target(os: "linux")
+@timeout(ms: 3000)
+test "limits reject oversized reads and invalid timeouts before touching socket" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let listener = std.sys.Net.listen(local, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let peer = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port }
+        let client = connect(peer, 1000)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        write_all(client, b"x", 1000)?
+        let too_large = try { read_exact(server, MAX_IO_BYTES + 1, 1000)?; false } catch {
+            BadRequest.TooLarge => true,
+            _ => ?
+        }
+        assert too_large
+        let bad_timeout = try { read_exact(server, 1, 0)?; false } catch {
+            BadRequest.BadTimeout => true,
+            _ => ?
+        }
+        assert bad_timeout
+        let bad_timeout2 = try { write_all(client, b"y", MAX_TIMEOUT_MS + 1)?; false } catch {
+            BadRequest.BadTimeout => true,
+            _ => ?
+        }
+        assert bad_timeout2
+        let empty = read_exact(server, 0, 1000)?
+        assert empty.len() == 0
+        let data = read_exact(server, 1, 1000)?
+        assert data[0] == 120
+    }
+}

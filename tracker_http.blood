@@ -1,0 +1,112 @@
+namespace torrent.tracker
+
+/// HTTP tracker counts are optional when omitted, not silently treated as zero.
+pub struct HttpAnnounceResponse {
+    interval: u64,
+    complete: Option<u64>,
+    incomplete: Option<u64>,
+    peers: Vec<Peer>,
+    peers6: Vec<Peer>,
+    tracker_id: Option<Vec<u8>>,
+    warning: Option<Vec<u8>>,
+}
+
+/// The tracker failure reason is preserved as raw bytes; it is not assumed UTF-8.
+pub enum HttpResponse { Success(HttpAnnounceResponse), Failure(Vec<u8>) }
+
+@derive(Copy, Eq)
+pub enum HttpDecodeError { InvalidBencode, InvalidResponse, UnsupportedPeerFormat, TooManyPeers }
+
+priv fn raw_bytes(input: [u8], node: torrent.bencode.Node) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    out.push_bytes(input[node.payload_start..node.payload_end])
+    out
+}
+
+/// Decode canonical bencode. The supplied parse limits bound bytes and nodes;
+/// max_peers bounds the combined IPv4 and IPv6 records. Noncompact BEP 3
+/// peer dictionaries are not yet supported and are reported explicitly.
+pub fn http_announce_response(input: [u8], limits: torrent.bencode.Limits, max_peers: u64) -> Result<HttpResponse, HttpDecodeError> {
+    let parsed: Result<torrent.bencode.Document, torrent.bencode.Error> = try torrent.bencode.parse(input, limits)
+    let .Ok(doc) = move parsed else { return .Err(.InvalidBencode) }
+    if doc.nodes.len() == 0 || doc.nodes[0].kind != .Dictionary { return .Err(.InvalidResponse) }
+    let interval: Option<u64> = .None
+    let complete: Option<u64> = .None
+    let incomplete: Option<u64> = .None
+    let peers_start: u64 = 0
+    let peers_end: u64 = 0
+    let peers6_start: u64 = 0
+    let peers6_end: u64 = 0
+    let tracker_start: u64 = 0
+    let tracker_end: u64 = 0
+    let warning_start: u64 = 0
+    let warning_end: u64 = 0
+    let seen_peers = false
+    let seen_tracker = false
+    let seen_warning = false
+    let index: u64 = 1
+    let end = doc.nodes[0].next
+    while index < end {
+        let key = doc.nodes[index]
+        let value = doc.nodes[key.next]
+        let name = input[key.payload_start..key.payload_end]
+        if std.bytes.cmp(name, b"failure reason") is .Equal {
+            if value.kind != .Bytes { return .Err(.InvalidResponse) }
+            return .Ok(.Failure(raw_bytes(input, value)))
+        } else if std.bytes.cmp(name, b"interval") is .Equal {
+            if value.kind != .Integer || value.integer <= 0 { return .Err(.InvalidResponse) }
+            interval = .Some(value.integer.to_u64())
+        } else if std.bytes.cmp(name, b"complete") is .Equal {
+            if value.kind != .Integer || value.integer < 0 { return .Err(.InvalidResponse) }
+            complete = .Some(value.integer.to_u64())
+        } else if std.bytes.cmp(name, b"incomplete") is .Equal {
+            if value.kind != .Integer || value.integer < 0 { return .Err(.InvalidResponse) }
+            incomplete = .Some(value.integer.to_u64())
+        } else if std.bytes.cmp(name, b"peers") is .Equal {
+            if value.kind == .List { return .Err(.UnsupportedPeerFormat) }
+            if value.kind != .Bytes { return .Err(.InvalidResponse) }
+            peers_start = value.payload_start
+            peers_end = value.payload_end
+            seen_peers = true
+        } else if std.bytes.cmp(name, b"peers6") is .Equal {
+            if value.kind != .Bytes { return .Err(.InvalidResponse) }
+            peers6_start = value.payload_start
+            peers6_end = value.payload_end
+            seen_peers = true
+        } else if std.bytes.cmp(name, b"tracker id") is .Equal {
+            if value.kind != .Bytes { return .Err(.InvalidResponse) }
+            tracker_start = value.payload_start
+            tracker_end = value.payload_end
+            seen_tracker = true
+        } else if std.bytes.cmp(name, b"warning message") is .Equal {
+            if value.kind != .Bytes { return .Err(.InvalidResponse) }
+            warning_start = value.payload_start
+            warning_end = value.payload_end
+            seen_warning = true
+        }
+        index = value.next
+    }
+    let .Some(interval_value) = interval else { return .Err(.InvalidResponse) }
+    if !seen_peers { return .Err(.InvalidResponse) }
+    let length4 = peers_end - peers_start
+    let length6 = peers6_end - peers6_start
+    if length4 % 6 != 0 || length6 % 18 != 0 { return .Err(.InvalidResponse) }
+    let count4 = length4 / 6
+    let count6 = length6 / 18
+    if count4 > max_peers || count6 > max_peers - count4 { return .Err(.TooManyPeers) }
+    let result4 = compact_peers(input[peers_start..peers_end], .IPv4, max_peers)
+    let .Ok(peers) = move result4 else { return .Err(.InvalidResponse) }
+    let result6 = compact_peers(input[peers6_start..peers6_end], .IPv6, max_peers - count4)
+    let .Ok(peers6) = move result6 else { return .Err(.InvalidResponse) }
+    let tracker_id: Option<Vec<u8>> = if seen_tracker {
+        let data = Vec.new<u8>()
+        data.push_bytes(input[tracker_start..tracker_end])
+        .Some(move data)
+    } else { .None }
+    let warning: Option<Vec<u8>> = if seen_warning {
+        let data = Vec.new<u8>()
+        data.push_bytes(input[warning_start..warning_end])
+        .Some(move data)
+    } else { .None }
+    .Ok(.Success(HttpAnnounceResponse { interval: interval_value, complete: move complete, incomplete: move incomplete, peers: move peers, peers6: move peers6, tracker_id: move tracker_id, warning: move warning }))
+}

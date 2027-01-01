@@ -1,0 +1,122 @@
+namespace torrent.bencode
+
+priv fn accepted(input: [u8]) -> bool {
+    let _doc = parse(input, Limits {}) catch {
+        Error.Invalid { .. } | Error.NonCanonical { .. } | Error.Limit { .. } | Error.Overflow { .. } | Error.Trailing { .. } => return false
+    }
+    true
+}
+
+priv fn rejected_with_limits(input: [u8], limits: Limits, want: Error) -> bool {
+    let _doc = parse(input, limits) catch { e => return e == want }
+    false
+}
+
+priv fn rejected_with(input: [u8], want: Error) -> bool {
+    rejected_with_limits(input, Limits {}, want)
+}
+
+test "bencode parses and indexes nested values" {
+    let input = b"d4:infod4:name4:teste4:listli-42e0:ee"
+    let doc = parse(input, Limits {})?
+    assert doc.nodes.len() == 9
+    assert doc.nodes[0].kind == .Dictionary
+    assert doc.nodes[0].start == 0
+    assert doc.nodes[0].end == input.len()
+    assert doc.nodes[0].next == 9
+    assert doc.nodes[1].kind == .Bytes
+    assert doc.nodes[1].payload_start == 3
+    assert doc.nodes[1].payload_end == 7
+    assert doc.nodes[2].kind == .Dictionary
+    assert doc.nodes[2].next == 5
+    assert doc.nodes[5].kind == .Bytes
+    assert doc.nodes[6].kind == .List
+    assert doc.nodes[6].next == 9
+}
+
+test "bencode signed integer boundaries and encoder" {
+    let min = parse(b"i-9223372036854775808e", Limits {})?
+    let max = parse(b"i9223372036854775807e", Limits {})?
+    assert min.nodes[0].integer == std.i64.MIN
+    assert max.nodes[0].integer == std.i64.MAX
+    assert rejected_with(b"i9223372036854775808e", Error.Overflow { at: 19 })
+    assert rejected_with(b"i-9223372036854775809e", Error.Overflow { at: 20 })
+    let out = Vec.new<u8>()
+    encode_integer(mut out, std.i64.MIN)
+    assert std.bytes.cmp(out, b"i-9223372036854775808e") == .Equal
+    out.clear()
+    encode_bytes(mut out, b"a\x00z")
+    assert std.bytes.cmp(out, b"3:a\x00z") == .Equal
+}
+
+test "bencode rejects malformed and noncanonical values" {
+    assert !accepted(b"")
+    assert !accepted(b"ie")
+    assert !accepted(b"i-e")
+    assert !accepted(b"i+1e")
+    assert !accepted(b"i-0e")
+    assert !accepted(b"i01e")
+    assert !accepted(b"i-01e")
+    assert !accepted(b"01:a")
+    assert !accepted(b"4:abc")
+    assert !accepted(b"18446744073709551616:")
+    assert !accepted(b"li1e")
+    assert !accepted(b"di1ei2ee")
+    assert !accepted(b"d1:ae")
+    assert !accepted(b"d1:bi1e1:ai2ee")
+    assert !accepted(b"d1:ai1e1:ai2ee")
+    assert !accepted(b"0:0:")
+    assert accepted(b"d0:i0e1:ai1ee")
+    assert accepted(b"le")
+}
+
+test "bencode limits reject before allocation or slicing" {
+    assert rejected_with_limits(b"3:abc", Limits { max_bytes: 4 }, Error.Limit { at: 0 })
+    assert rejected_with_limits(b"li1ee", Limits { max_nodes: 1 }, Error.Limit { at: 1 })
+    assert rejected_with_limits(b"llee", Limits { max_depth: 1 }, Error.Limit { at: 1 })
+    assert rejected_with_limits(b"3:abc", Limits { max_string: 2 }, Error.Limit { at: 0 })
+}
+
+priv fn dictionary_rejected(body: [u8]) -> bool {
+    let _out = encode_dictionary(body, Limits {}) catch {
+        Error.Invalid { .. } | Error.NonCanonical { .. } | Error.Limit { .. } | Error.Overflow { .. } | Error.Trailing { .. } => return true
+    }
+    false
+}
+
+test "bencode container encoder validates before publishing" {
+    let list = encode_list(b"i4e3:cat", Limits {})?
+    assert std.bytes.cmp(list, b"li4e3:cate") == .Equal
+    let dict = encode_dictionary(b"1:ai1e1:bi2e", Limits {})?
+    assert std.bytes.cmp(dict, b"d1:ai1e1:bi2ee") == .Equal
+    assert dictionary_rejected(b"1:bi1e1:ai2e")
+    assert dictionary_rejected(b"1:ai1e1:ai2e")
+    assert dictionary_rejected(b"1:a")
+    let _limited = encode_list(b"i4e", Limits { max_bytes: 4 }) catch { Error.Limit { .. } => return, _ => ? }
+    assert false
+}
+
+test "bencode exact limit boundaries" {
+    let input = b"li0ee"
+    let doc = parse(input, Limits { max_bytes: 5, max_nodes: 2, max_depth: 1, max_string: 0 })?
+    assert doc.nodes.len() == 2
+    assert accepted(b"0:")
+    let nested = Vec.new<u8>()
+    for _i in 0..128 { nested.push_byte('l') }
+    for _i in 0..128 { nested.push_byte('e') }
+    let deepest = parse(nested, Limits { max_depth: 128 })?
+    assert deepest.nodes.len() == 128
+    let too_deep = Vec.new<u8>()
+    for _i in 0..129 { too_deep.push_byte('l') }
+    for _i in 0..129 { too_deep.push_byte('e') }
+    assert rejected_with_limits(too_deep, Limits { max_depth: 999 }, Error.Limit { at: 128 })
+}
+
+test "bencode encoded integers round trip" (seed: u64) {
+    let n: i64 = (seed % 100000).to_i64() - 50000
+    let encoded = Vec.new<u8>()
+    encode_integer(mut encoded, n)
+    let doc = parse(encoded, Limits {})?
+    assert doc.nodes.len() == 1
+    assert doc.nodes[0].integer == n
+}

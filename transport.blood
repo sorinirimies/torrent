@@ -1,0 +1,55 @@
+namespace torrent.transport
+
+/// Largest single operation, independent of a peer-provided wire length.
+pub const MAX_IO_BYTES: u64 = 16777216
+/// Upper bound keeps milliseconds-to-nanoseconds conversion safe.
+pub const MAX_TIMEOUT_MS: u64 = 3600000
+
+@derive(Copy, Eq, Show)
+pub enum BadRequest { TooLarge, BadTimeout, UnexpectedEof }
+
+priv fn check_timeout(ms: u64) fails { BadRequest } {
+    if ms == 0 || ms > MAX_TIMEOUT_MS { fail .BadTimeout }
+}
+
+/// The returned socket is owned by the caller, which must close it using Net.close.
+pub fn connect(addr: std.sys.SocketAddr, timeout_ms: u64) -> std.os.Fd
+    needs { std.sys.Net } fails { BadRequest, std.sys.IoError }
+{
+    check_timeout(timeout_ms)?
+    let t = std.os.Timespec { sec: (timeout_ms / 1000).to_i64(), nsec: ((timeout_ms % 1000) * 1000000).to_i64() }
+    std.sys.Net.connect(addr, .Some(t))?
+}
+
+/// Read exactly `count` bytes, or fail. A failure can consume part of the stream;
+/// discard the socket rather than attempting to continue a framed protocol.
+/// Timeouts require a concurrent Tasks provider; a native pool under exhaustion may
+/// execute inline and cannot preempt a blocked operation (Blood 0.0.29 limitation).
+pub fn read_exact(fd: std.os.Fd, count: u64, timeout_ms: u64) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks } fails { BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    check_timeout(timeout_ms)?
+    if count > MAX_IO_BYTES { fail .TooLarge }
+    if count == 0 { return Vec.new<u8>() }
+    with_timeout(std.time.millis(timeout_ms.to_i64())) {
+        let out = std.bytes.Bytes.with_capacity(count)
+        while out.len() < count {
+            let n = std.sys.Net.recv_upto(fd, mut out, count - out.len())?
+            if n == 0 { fail BadRequest.UnexpectedEof }
+        }
+        out.into_vec()
+    }
+}
+
+/// Send an entire bounded byte slice. On failure a prefix might have been sent;
+/// the caller must close the socket. See read_exact for timeout limitations.
+pub fn write_all(fd: std.os.Fd, data: [u8], timeout_ms: u64)
+    needs { std.sys.Net, std.tasks.Tasks } fails { BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    check_timeout(timeout_ms)?
+    if data.len() > MAX_IO_BYTES { fail .TooLarge }
+    if data.len() == 0 { return }
+    with_timeout(std.time.millis(timeout_ms.to_i64())) {
+        std.sys.Net.send(fd, data)?
+    }
+}

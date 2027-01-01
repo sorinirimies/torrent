@@ -1,0 +1,133 @@
+namespace torrent.tracker
+
+priv fn sample() -> Announce {
+    Announce {
+        info_hash: b"0123456789abcdefghij",
+        peer_id: b"-BT0001-abcdefghijkl",
+        downloaded: 123,
+        left: 456,
+        uploaded: 789,
+        event: .Started,
+        port: 6881,
+        num_want: -1,
+        key: 0x11223344,
+    }
+}
+
+test "http announce encodes reserved and binary bytes" {
+    let a = sample()
+    a.info_hash = b"!+ %/0123456789abcde"
+    let result = http_announce_query(a)
+    let .Ok(query) = move result else { assert false; return }
+    assert query == "info_hash=%21%2B%20%25%2F0123456789abcde&peer_id=-BT0001-abcdefghijkl&port=6881&uploaded=789&downloaded=123&left=456&compact=1&event=started"
+}
+
+test "http announces encode NUL and non ASCII as bytes" {
+    let a = sample()
+    a.info_hash[0] = 0
+    a.info_hash[1] = 255
+    a.event = .None
+    a.num_want = 0
+    let result = http_announce_query(a)
+    let .Ok(query) = move result else { assert false; return }
+    assert query == "info_hash=%00%FF23456789abcdefghij&peer_id=-BT0001-abcdefghijkl&port=6881&uploaded=789&downloaded=123&left=456&compact=1&numwant=0"
+}
+
+test "invalid numwant fails both encoders" {
+    let a = sample()
+    a.num_want = -2
+    assert http_announce_query(a) is .Err(.InvalidNumWant)
+    assert udp_announce_request(0, 0, a) is .Err(.InvalidNumWant)
+}
+
+test "udp connect request is BEP 15 wire format" {
+    let bytes = udp_connect_request(0x12345678)
+    assert std.bytes.cmp(bytes, b"\x00\x00\x04\x17\x27\x10\x19\x80\x00\x00\x00\x00\x12\x34\x56\x78") is .Equal
+}
+
+test "udp announce request contains required fields in wire order" {
+    let result = udp_announce_request(0x0102030405060708, 0x12345678, sample())
+    let .Ok(bytes) = move result else { assert false; return }
+    assert bytes.len() == 98
+    assert std.bytes.cmp(bytes[0..16], b"\x01\x02\x03\x04\x05\x06\x07\x08\x00\x00\x00\x01\x12\x34\x56\x78") is .Equal
+    assert std.bytes.cmp(bytes[16..36], b"0123456789abcdefghij") is .Equal
+    assert std.bytes.cmp(bytes[36..56], b"-BT0001-abcdefghijkl") is .Equal
+    assert std.bytes.cmp(bytes[56..], b"\x00\x00\x00\x00\x00\x00\x00\x7b\x00\x00\x00\x00\x00\x00\x01\xc8\x00\x00\x00\x00\x00\x00\x03\x15\x00\x00\x00\x02\x00\x00\x00\x00\x11\x22\x33\x44\xff\xff\xff\xff\x1a\xe1") is .Equal
+}
+
+test "compact ipv4 peers validate length and limit before allocating" {
+    let bytes = b"\x7f\x00\x00\x01\x1a\xe1\xc0\x00\x02\x01\xff\xff"
+    let result = compact_peers(bytes, .IPv4, 2)
+    let .Ok(peers) = move result else { assert false; return }
+    assert peers.len() == 2
+    assert std.bytes.cmp(peers[0].address, b"\x7f\x00\x00\x01") is .Equal
+    assert peers[0].port == 6881
+    assert peers[1].port == 65535
+    assert compact_peers(bytes, .IPv4, 1) is .Err(.TooManyPeers)
+    assert compact_peers(bytes[0..11], .IPv4, 2) is .Err(.InvalidLength)
+    assert compact_peers(b"", .IPv4, 0) is .Ok(_)
+}
+
+test "compact ipv6 peers are 18 byte entries" {
+    let bytes = b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x50"
+    let result = compact_peers(bytes, .IPv6, 1)
+    let .Ok(peers) = move result else { assert false; return }
+    assert peers.len() == 1
+    assert std.bytes.cmp(peers[0].address, bytes[0..16]) is .Equal
+    assert peers[0].port == 80
+    assert compact_peers(bytes[0..17], .IPv6, 1) is .Err(.InvalidLength)
+}
+
+test "udp connect validates transaction action and length" {
+    let bytes = b"\x00\x00\x00\x00\x12\x34\x56\x78\x01\x02\x03\x04\x05\x06\x07\x08"
+    assert udp_connect_response(bytes, 0x12345678) is .Ok(0x0102030405060708)
+    assert udp_connect_response(bytes, 0) is .Err(.TransactionMismatch)
+    assert udp_connect_response(bytes[0..7], 0x12345678) is .Err(.Truncated)
+    assert udp_connect_response(bytes[0..15], 0x12345678) is .Err(.Truncated)
+    assert udp_connect_response(b"\x00\x00\x00\x03\x12\x34\x56\x78oops", 0x12345678) is .Err(.TrackerFailure)
+    assert udp_connect_response(b"\x00\x00\x00\x01\x12\x34\x56\x78", 0x12345678) is .Err(.UnexpectedAction)
+}
+
+test "udp announce response decodes counters and peers" {
+    let bytes = b"\x00\x00\x00\x01\x12\x34\x56\x78\x00\x00\x07\x08\x00\x00\x00\x02\x00\x00\x00\x03\x7f\x00\x00\x01\x1a\xe1"
+    let result = udp_announce_response(bytes, 0x12345678, .IPv4, 1)
+    let .Ok(response) = move result else { assert false; return }
+    assert response.interval == 1800
+    assert response.leechers == 2
+    assert response.seeders == 3
+    assert response.peers.len() == 1
+    assert response.peers[0].port == 6881
+    assert udp_announce_response(bytes[0..19], 0x12345678, .IPv4, 1) is .Err(.Truncated)
+    assert udp_announce_response(bytes[0..25], 0x12345678, .IPv4, 1) is .Err(.InvalidLength)
+    assert udp_announce_response(bytes, 0x12345678, .IPv4, 0) is .Err(.TooManyPeers)
+}
+test "udp tracker error preserves binary message with an allocation limit" {
+    let bytes = b"\x00\x00\x00\x03\x12\x34\x56\x78bad\xff"
+    let result = udp_error_response(bytes, 0x12345678, 4)
+    let .Ok(message) = move result else { assert false; return }
+    assert std.bytes.cmp(message, b"bad\xff") is .Equal
+    assert udp_error_response(bytes, 0x12345678, 3) is .Err(.MessageTooLong)
+    assert udp_error_response(bytes, 0, 4) is .Err(.TransactionMismatch)
+    assert udp_error_response(bytes[0..7], 0x12345678, 4) is .Err(.Truncated)
+}
+
+test "udp encoder handles completed stopped and none events and explicit numwant" {
+    let a = sample()
+    a.num_want = 123
+    a.event = .Completed
+    let r = udp_announce_request(0, 0, a)
+    let .Ok(bytes) = move r else { assert false; return }
+    assert std.bytes.cmp(bytes[80..84], b"\x00\x00\x00\x01") is .Equal
+    assert std.bytes.cmp(bytes[92..96], b"\x00\x00\x00\x7b") is .Equal
+    a.event = .Stopped
+    let r = http_announce_query(a)
+    let .Ok(query) = move r else { assert false; return }
+    assert query == "info_hash=0123456789abcdefghij&peer_id=-BT0001-abcdefghijkl&port=6881&uploaded=789&downloaded=123&left=456&compact=1&numwant=123&event=stopped"
+    let r = udp_announce_request(0, 0, a)
+    let .Ok(bytes) = move r else { assert false; return }
+    assert std.bytes.cmp(bytes[80..84], b"\x00\x00\x00\x03") is .Equal
+    a.event = .None
+    let r = udp_announce_request(0, 0, a)
+    let .Ok(bytes) = move r else { assert false; return }
+    assert std.bytes.cmp(bytes[80..84], b"\x00\x00\x00\x00") is .Equal
+}

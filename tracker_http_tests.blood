@@ -1,0 +1,46 @@
+namespace torrent.tracker
+
+test "http tracker decodes canonical compact peers and optional fields" {
+    let valid = b"d8:completei3e10:incompletei2e8:intervali1800e5:peers6:\x7f\x00\x00\x01\x1a\xe16:peers618:\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x5010:tracker id3:abc15:warning message4:warne"
+    let result = http_announce_response(valid, torrent.bencode.Limits {}, 2)
+    let .Ok(reply) = move result else { assert false; return }
+    let .Success(response) = move reply else { assert false; return }
+    assert response.interval == 1800
+    assert response.complete is .Some(3)
+    assert response.incomplete is .Some(2)
+    assert response.peers.len() == 1
+    assert response.peers[0].port == 6881
+    assert response.peers6.len() == 1
+    assert response.peers6[0].port == 80
+    let .Some(tracker_id) = move response.tracker_id else { assert false; return }
+    assert std.bytes.cmp(tracker_id, b"abc") is .Equal
+    let .Some(warning) = move response.warning else { assert false; return }
+    assert std.bytes.cmp(warning, b"warn") is .Equal
+    assert http_announce_response(valid, torrent.bencode.Limits {}, 1) is .Err(.TooManyPeers)
+}
+
+test "http tracker failures retain raw bytes" {
+    let result = http_announce_response(b"d14:failure reason5:bad\xff!e", torrent.bencode.Limits {}, 0)
+    let .Ok(reply) = move result else { assert false; return }
+    let .Failure(reason) = move reply else { assert false; return }
+    assert std.bytes.cmp(reason, b"bad\xff!") is .Equal
+}
+
+test "http tracker validates required fields types and peer format" {
+    let limits = torrent.bencode.Limits {}
+    assert http_announce_response(b"d8:intervali1e5:peers0:e", limits, 0) is .Ok(.Success(_))
+    assert http_announce_response(b"d8:intervali0e5:peers0:e", limits, 0) is .Err(.InvalidResponse)
+    assert http_announce_response(b"d8:intervali1ee", limits, 0) is .Err(.InvalidResponse)
+    assert http_announce_response(b"d5:peers0:e", limits, 0) is .Err(.InvalidResponse)
+    assert http_announce_response(b"d8:intervali1e5:peers5:abcdee", limits, 1) is .Err(.InvalidResponse)
+    assert http_announce_response(b"d8:intervali1e5:peerslee", limits, 1) is .Err(.UnsupportedPeerFormat)
+    assert http_announce_response(b"d8:intervali1e5:peersi1ee", limits, 1) is .Err(.InvalidResponse)
+    assert http_announce_response(b"d8:completei-1e8:intervali1e5:peers0:e", limits, 0) is .Err(.InvalidResponse)
+    assert http_announce_response(b"li1ee", limits, 0) is .Err(.InvalidResponse)
+    assert http_announce_response(b"d5:peers0:8:intervali1ee", limits, 0) is .Err(.InvalidBencode)
+}
+
+test "http response observes bencode resource limits" {
+    let limits = torrent.bencode.Limits { max_bytes: 10 }
+    assert http_announce_response(b"d8:intervali1e5:peers0:e", limits, 1) is .Err(.InvalidBencode)
+}

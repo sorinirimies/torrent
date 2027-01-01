@@ -1,0 +1,167 @@
+namespace torrent.bencode
+
+/// Limits are inclusive. Depth counts containers; the root container has depth 1.
+@derive(Copy)
+pub struct Limits {
+    max_bytes: u64 = 8388608
+    max_nodes: u64 = 100000
+    max_depth: u64 = 64
+    max_string: u64 = 8388608
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Integer, Bytes, List, Dictionary }
+
+/// The byte spans refer to the original input. `next` is the first arena index
+/// after this node's entire subtree. Dictionary keys are Bytes nodes.
+@derive(Copy)
+pub struct Node {
+    kind: Kind
+    start: u64
+    end: u64
+    payload_start: u64
+    payload_end: u64
+    next: u64
+    integer: i64
+}
+
+pub struct Document { nodes: Vec<Node> }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Invalid { at: u64 }
+    NonCanonical { at: u64 }
+    Limit { at: u64 }
+    Overflow { at: u64 }
+    Trailing { at: u64 }
+}
+
+priv struct State { at: u64, nodes: Vec<Node> }
+
+/// Parse a single canonical value. Integers outside signed 64-bit range are
+/// rejected. Input is borrowed; retain it alongside the returned spans.
+pub fn parse(input: [u8], limits: Limits) -> Document fails { Error } {
+    if input.len() > limits.max_bytes { fail .Limit { at: 0 } }
+    let state = State { at: 0, nodes: Vec.new<Node>() }
+    parse_value(input, limits, mut state, 0)?
+    if state.at != input.len() { fail .Trailing { at: state.at } }
+    Document { nodes: move state.nodes }
+}
+
+priv fn parse_value(input: [u8], limits: Limits, mut state: State, depth: u64) fails { Error } {
+    let start = state.at
+    if start >= input.len() { fail .Invalid { at: start } }
+    if state.nodes.len() >= limits.max_nodes { fail .Limit { at: start } }
+    let marker = input[start]
+    let index = state.nodes.len()
+    if marker == 'i' {
+        state.at = start + 1
+        let negative = state.at < input.len() && input[state.at] == '-'
+        if negative { state.at = state.at + 1 }
+        let digits = state.at
+        if digits >= input.len() || input[digits] < '0' || input[digits] > '9' { fail .Invalid { at: digits } }
+        let magnitude: u64 = 0
+        let max: u64 = if negative { 9223372036854775808 } else { 9223372036854775807 }
+        while state.at < input.len() && input[state.at] >= '0' && input[state.at] <= '9' {
+            let digit = (input[state.at] - '0').to_u64()
+            if magnitude > (max - digit) / 10 { fail .Overflow { at: state.at } }
+            magnitude = magnitude * 10 + digit
+            state.at = state.at + 1
+        }
+        if state.at - digits > 1 && input[digits] == '0' { fail .NonCanonical { at: digits } }
+        if negative && magnitude == 0 { fail .NonCanonical { at: digits } }
+        if state.at >= input.len() || input[state.at] != 'e' { fail .Invalid { at: state.at } }
+        let end_digits = state.at
+        state.at = state.at + 1
+        let value: i64 = if negative {
+            if magnitude == 9223372036854775808 { std.i64.MIN } else { -magnitude.to_i64() }
+        } else { magnitude.to_i64() }
+        state.nodes.push(Node { kind: .Integer, start, end: state.at, payload_start: start + 1, payload_end: end_digits, next: index + 1, integer: value })
+        return
+    }
+    if marker >= '0' && marker <= '9' {
+        let length: u64 = 0
+        while state.at < input.len() && input[state.at] >= '0' && input[state.at] <= '9' {
+            let digit = (input[state.at] - '0').to_u64()
+            if length > (std.u64.MAX - digit) / 10 { fail .Overflow { at: state.at } }
+            length = length * 10 + digit
+            state.at = state.at + 1
+        }
+        if state.at - start > 1 && marker == '0' { fail .NonCanonical { at: start } }
+        if state.at >= input.len() || input[state.at] != ':' { fail .Invalid { at: state.at } }
+        state.at = state.at + 1
+        if length > limits.max_string { fail .Limit { at: start } }
+        if length > input.len() - state.at { fail .Invalid { at: state.at } }
+        let payload = state.at
+        state.at = state.at + length
+        state.nodes.push(Node { kind: .Bytes, start, end: state.at, payload_start: payload, payload_end: state.at, next: index + 1, integer: 0 })
+        return
+    }
+    if marker != 'l' && marker != 'd' { fail .Invalid { at: start } }
+    if depth >= limits.max_depth || depth >= 128 { fail .Limit { at: start } }
+    let kind: Kind = if marker == 'l' { .List } else { .Dictionary }
+    state.at = start + 1
+    state.nodes.push(Node { kind, start, end: 0, payload_start: start + 1, payload_end: 0, next: 0, integer: 0 })
+    let previous_start: u64 = 0
+    let previous_end: u64 = 0
+    let has_previous = false
+    while state.at < input.len() && input[state.at] != 'e' {
+        if kind == .Dictionary {
+            let key_at = state.at
+            if input[key_at] < '0' || input[key_at] > '9' { fail .Invalid { at: key_at } }
+            let key_index = state.nodes.len()
+            parse_value(input, limits, mut state, depth + 1)?
+            let key = state.nodes[key_index]
+            if has_previous && std.bytes.cmp(input[previous_start..previous_end], input[key.payload_start..key.payload_end]) != .Less {
+                fail .NonCanonical { at: key_at }
+            }
+            previous_start = key.payload_start
+            previous_end = key.payload_end
+            has_previous = true
+            if state.at >= input.len() || input[state.at] == 'e' { fail .Invalid { at: state.at } }
+        }
+        parse_value(input, limits, mut state, depth + 1)?
+    }
+    if state.at >= input.len() { fail .Invalid { at: state.at } }
+    let payload_end = state.at
+    state.at = state.at + 1
+    let next = state.nodes.len()
+    let nodes = state.nodes.view_of_mut()
+    nodes[index] = Node { kind, start, end: state.at, payload_start: start + 1, payload_end, next, integer: 0 }
+}
+
+/// Append a canonical integer to an output buffer.
+pub fn encode_integer(mut out: Vec<u8>, value: i64) {
+    out.push_byte('i')
+    out.push_i64(value)
+    out.push_byte('e')
+}
+
+/// Append a canonical byte string (not necessarily UTF-8).
+pub fn encode_bytes(mut out: Vec<u8>, value: [u8]) {
+    out.push_u64(value.len())
+    out.push_byte(':')
+    out.push_bytes(value)
+}
+
+/// Encode concatenated canonical child encodings as a list, validating all
+/// children and limits. On failure no output is returned.
+pub fn encode_list(children: [u8], limits: Limits) -> Vec<u8> fails { Error } {
+    encode_container(children, limits, 'l')?
+}
+
+/// Encode concatenated key/value encodings as a dictionary. Keys must be byte
+/// strings in strictly increasing bytewise order; duplicates are rejected.
+pub fn encode_dictionary(entries: [u8], limits: Limits) -> Vec<u8> fails { Error } {
+    encode_container(entries, limits, 'd')?
+}
+
+priv fn encode_container(body: [u8], limits: Limits, marker: u8) -> Vec<u8> fails { Error } {
+    if limits.max_bytes < 2 || body.len() > limits.max_bytes - 2 { fail .Limit { at: 0 } }
+    let out = Vec.new<u8>()
+    out.push_byte(marker)
+    out.push_bytes(body)
+    out.push_byte('e')
+    let _validated = parse(out, limits)?
+    move out
+}

@@ -1,0 +1,70 @@
+namespace torrent.transport
+
+@target(os: "linux")
+@timeout(ms: 3000)
+test "loopback read and write" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let listener = std.sys.Net.listen(local, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let peer = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port }
+        let client = connect(peer, 1000)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        write_all(client, b"ping", 1000)?
+        let got = read_exact(server, 4, 1000)?
+        assert got.len() == 4
+        assert got[0] == 112
+        assert got[3] == 103
+        write_all(server, b"ok", 1000)?
+        let reply = read_exact(client, 2, 1000)?
+        assert reply[0] == 111
+        assert reply[1] == 107
+    }
+}
+
+@target(os: "linux")
+@timeout(ms: 3000)
+test "eof after partial input is not a successful frame" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let listener = std.sys.Net.listen(local, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let peer = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port }
+        let client = connect(peer, 1000)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        write_all(client, b"x", 1000)?
+        std.sys.Net.shutdown_write(client)?
+        let eof = try { read_exact(server, 2, 1000)?; false } catch {
+            BadRequest.UnexpectedEof => true,
+            _ => ?
+        }
+        assert eof
+    }
+}
+
+@target(os: "linux")
+@timeout(ms: 3000)
+test "idle peer times out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let listener = std.sys.Net.listen(local, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let peer = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port }
+        let client = connect(peer, 1000)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        let result = try { read_exact(server, 1, 50)?; false } catch {
+            std.tasks.Timeout {} => true,
+            _ => ?
+        }
+        assert result
+    }
+}

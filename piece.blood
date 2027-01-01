@@ -1,0 +1,124 @@
+namespace torrent.piece
+
+/// Maximum resident data for one assembler, in bytes. Larger pieces must be
+/// handled by a different storage strategy rather than silently truncated.
+pub const MAX_PIECE_BYTES: u64 = 67108864
+/// The conventional BEP 3 request block size, 16 KiB.
+pub const BLOCK_BYTES: u64 = 16384
+
+@derive(Copy, Eq, Show)
+pub struct Request {
+    pub offset: u64,
+    pub length: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Submit {
+    Accepted,
+    InvalidRange,
+    NotRequested,
+    AlreadyReceived,
+    AlreadyVerified,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Verification {
+    Incomplete,
+    HashMismatch,
+    Verified,
+}
+
+/// One bounded piece. Only `verified_copy` exposes received payload bytes.
+/// The digest is the expected 20-byte SHA-1 value from trusted metainfo.
+pub struct Piece {
+    priv data: Vec<u8>,
+    // 0 = available, 1 = requested, 2 = received
+    priv states: Vec<u8>,
+    priv expected: [u8; 20],
+    priv received: u64,
+    priv verified: bool,
+}
+
+/// Returns None for zero-size and oversized pieces, before allocation.
+pub fn new(length: u64, expected: [u8; 20]) -> Option<Piece> {
+    if length == 0 || length > MAX_PIECE_BYTES { return .None }
+    let blocks = 1 + (length - 1) / BLOCK_BYTES
+    .Some(Piece {
+        data: Vec.filled<u8>(length, 0),
+        states: Vec.filled<u8>(blocks, 0),
+        expected,
+        received: 0,
+        verified: false,
+    })
+}
+
+pub fn Piece.length(p: Piece) -> u64 { p.data.len() }
+pub fn Piece.block_count(p: Piece) -> u64 { p.states.len() }
+pub fn Piece.received_blocks(p: Piece) -> u64 { p.received }
+pub fn Piece.is_verified(p: Piece) -> bool { p.verified }
+
+/// Reserve the lowest available block, or None when no block is available.
+/// Caller owns timeout/peer tracking and must cancel failed reservations.
+pub fn Piece.next_request(mut p: Piece) -> Option<Request> {
+    if p.verified { return .None }
+    for i in 0..p.states.len() {
+        if p.states[i] == 0 {
+            p.states[i] = 1
+            let offset = i * BLOCK_BYTES
+            let remaining = p.data.len() - offset
+            return .Some(Request { offset, length: std.num.min(remaining, BLOCK_BYTES) })
+        }
+    }
+    .None
+}
+
+/// Release an outstanding request after timeout, disconnect or cancellation.
+/// Received blocks are never discarded by cancellation.
+pub fn Piece.cancel(mut p: Piece, request: Request) -> bool {
+    if p.verified || request.offset % BLOCK_BYTES != 0 || request.offset >= p.data.len() {
+        return false
+    }
+    let remaining = p.data.len() - request.offset
+    if request.length != std.num.min(remaining, BLOCK_BYTES) { return false }
+    let i = request.offset / BLOCK_BYTES
+    if p.states[i] != 1 { return false }
+    p.states[i] = 0
+    true
+}
+
+/// Accept exactly one reserved block. On error no state or payload is changed.
+pub fn Piece.submit(mut p: Piece, offset: u64, bytes: [u8]) -> Submit {
+    if p.verified { return .AlreadyVerified }
+    if offset % BLOCK_BYTES != 0 || offset >= p.data.len() { return .InvalidRange }
+    let remaining = p.data.len() - offset
+    let length = std.num.min(remaining, BLOCK_BYTES)
+    if bytes.len() != length { return .InvalidRange }
+    let i = offset / BLOCK_BYTES
+    if p.states[i] == 2 { return .AlreadyReceived }
+    if p.states[i] != 1 { return .NotRequested }
+    for j in 0..length { p.data[offset + j] = bytes[j] }
+    p.states[i] = 2
+    p.received = p.received + 1
+    .Accepted
+}
+
+/// Hash all blocks only once complete. On mismatch discard all block states,
+/// so callers must request every block again. Unverified bytes are never exposed.
+pub fn Piece.verify(mut p: Piece) -> Verification {
+    if p.verified { return .Verified }
+    if p.received != p.states.len() { return .Incomplete }
+    let actual = std.crypto.sha1(p.data)
+    if actual != p.expected {
+        for i in 0..p.states.len() { p.states[i] = 0 }
+        p.received = 0
+        return .HashMismatch
+    }
+    p.verified = true
+    .Verified
+}
+
+/// Return an owned copy only after successful integrity verification.
+pub fn Piece.verified_copy(p: Piece) -> Option<Vec<u8>> {
+    if !p.verified { return .None }
+    .Some(p.data.clone())
+}

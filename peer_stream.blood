@@ -1,0 +1,64 @@
+namespace torrent.peer_stream
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidInfoHash, WrongSwarm, IncompleteFrame }
+
+/// Read a BEP 3 handshake and verify the swarm before accepting peer messages.
+/// Discard the socket on failure. Timeouts follow transport's provider contract.
+pub fn receive_handshake(fd: std.os.Fd, info_hash: [u8], timeout_ms: u64) -> torrent.peer_wire.Handshake
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    if info_hash.len() != 20 { fail .InvalidInfoHash }
+    let raw = torrent.transport.read_exact(fd, 68, timeout_ms)?
+    match torrent.peer_wire.decode_handshake(raw) {
+        .Error(err) => fail err,
+        .NeedMore => fail Error.IncompleteFrame,
+        .Ready { handshake, .. } => {
+            for i in 0..20 {
+                if handshake.info_hash[i] != info_hash[i] { fail .WrongSwarm }
+            }
+            move handshake
+        },
+    }
+}
+
+pub fn send_handshake(fd: std.os.Fd, handshake: torrent.peer_wire.Handshake, timeout_ms: u64)
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    match torrent.peer_wire.encode_handshake(handshake) {
+        .Error(err) => fail err,
+        .Ready(raw) => torrent.transport.write_all(fd, raw, timeout_ms)?,
+    }
+}
+
+/// Read one bounded frame. Prefix and body reads each have their own timeout.
+/// Discard the socket on failure; its stream may no longer be aligned.
+pub fn receive_message(fd: std.os.Fd, max_body: u32, timeout_ms: u64) -> torrent.peer_wire.Message
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    let raw = torrent.transport.read_exact(fd, 4, timeout_ms)?
+    let n = (raw[0].to_u64() << 24) | (raw[1].to_u64() << 16) | (raw[2].to_u64() << 8) | raw[3].to_u64()
+    if n > max_body.to_u64() || n > torrent.transport.MAX_IO_BYTES - 4 { fail torrent.peer_wire.WireError.FrameTooLarge }
+    let body = torrent.transport.read_exact(fd, n, timeout_ms)?
+    raw.push_bytes(body)
+    match torrent.peer_wire.decode_frame(raw, max_body) {
+        .Error(err) => fail err,
+        .NeedMore => fail Error.IncompleteFrame,
+        .Ready { message, .. } => move message,
+    }
+}
+
+pub fn send_message(fd: std.os.Fd, message: torrent.peer_wire.Message, max_body: u32, timeout_ms: u64)
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    let cap = (torrent.transport.MAX_IO_BYTES - 4).to_u32()
+    let bound = if max_body < cap { max_body } else { cap }
+    match torrent.peer_wire.encode_frame(message, bound) {
+        .Error(err) => fail err,
+        .Ready(raw) => torrent.transport.write_all(fd, raw, timeout_ms)?,
+    }
+}

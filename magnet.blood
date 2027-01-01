@@ -1,0 +1,150 @@
+namespace torrent.magnet
+
+/// Resource limits are enforced before allocation, including on ignored parameters.
+pub const MAX_URI_BYTES: u64 = 16384
+pub const MAX_PARAMETERS: u64 = 128
+pub const MAX_TRACKERS: u64 = 32
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidScheme
+    TooLong
+    TooManyParameters
+    TooManyTrackers
+    MalformedEscape
+    InvalidUtf8
+    InvalidTopic
+    DuplicateTopic
+    DuplicateName
+    MissingTopic
+}
+
+/// Hashes contain raw digest bytes (20 bytes for v1; 32 for v2), not hex text.
+/// Tracker order is preserved. No tracker URL validation or networking is performed.
+pub struct Magnet {
+    v1: Option<Vec<u8>>
+    v2: Option<Vec<u8>>
+    display_name: Option<str>
+    trackers: Vec<str>
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+priv fn unescape(src: [u8]) -> Result<Vec<u8>, Error> {
+    let out = Vec.with_capacity<u8>(src.len())
+    let i: u64 = 0
+    while i < src.len() {
+        let c = src[i]
+        if c == '%' {
+            if src.len() - i < 3 { return .Err(.MalformedEscape) }
+            let .Some(a) = hex(src[i + 1]) else { return .Err(.MalformedEscape) }
+            let .Some(b) = hex(src[i + 2]) else { return .Err(.MalformedEscape) }
+            out.push(a * 16 + b)
+            i = i + 3
+        } else {
+            out.push(if c == '+' { ' ' } else { c })
+            i = i + 1
+        }
+    }
+    .Ok(move out)
+}
+
+priv fn prefix(data: [u8], p: [u8]) -> bool {
+    if data.len() < p.len() { return false }
+    for i in 0..p.len() { if data[i] != p[i] { return false } }
+    true
+}
+
+priv fn decode_hex(src: [u8]) -> Option<Vec<u8>> {
+    if src.len() % 2 != 0 { return .None }
+    let out = Vec.with_capacity<u8>(src.len() / 2)
+    let i: u64 = 0
+    while i < src.len() {
+        let .Some(a) = hex(src[i]) else { return .None }
+        let .Some(b) = hex(src[i + 1]) else { return .None }
+        out.push(a * 16 + b)
+        i = i + 2
+    }
+    .Some(move out)
+}
+
+priv fn base32(src: [u8]) -> Option<Vec<u8>> {
+    if src.len() != 32 { return .None }
+    let out = Vec.with_capacity<u8>(20)
+    let acc: u32 = 0
+    let bits: u32 = 0
+    for c in src {
+        let n: u32 = if c >= 'A' && c <= 'Z' { (c - 'A').to_u32() }
+            else if c >= 'a' && c <= 'z' { (c - 'a').to_u32() }
+            else if c >= '2' && c <= '7' { (c - '2' + 26).to_u32() }
+            else { return .None }
+        acc = (acc << 5) | n
+        bits = bits + 5
+        if bits >= 8 {
+            bits = bits - 8
+            out.push((acc >> bits).to_u8())
+            acc = acc & ((1u32 << bits) - 1)
+        }
+    }
+    .Some(move out)
+}
+
+/// Parses the magnet query. Recognizes `urn:btih` in hexadecimal or base32 and
+/// `urn:btmh:1220` SHA-256 multihash hex. Unknown parameters/topics are ignored.
+/// Query values use form-style `+` as space and percent escapes; invalid UTF-8
+/// in a display name or tracker is rejected. Duplicate known topics are rejected.
+pub fn parse(uri: str) -> Result<Magnet, Error> {
+    if uri.len() > MAX_URI_BYTES { return .Err(.TooLong) }
+    let src = std.bytes.of_str(uri)
+    if !prefix(src, b"magnet:?") { return .Err(.InvalidScheme) }
+    let v1: Option<Vec<u8>> = .None
+    let v2: Option<Vec<u8>> = .None
+    let display_name: Option<str> = .None
+    let trackers = Vec.new<str>()
+    let at: u64 = 8
+    let count: u64 = 0
+    while at < src.len() {
+        count = count + 1
+        if count > MAX_PARAMETERS { return .Err(.TooManyParameters) }
+        let end = at
+        while end < src.len() && src[end] != '&' { end = end + 1 }
+        let eq = at
+        while eq < end && src[eq] != '=' { eq = eq + 1 }
+        let key = match unescape(src[at..eq]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let value_at = if eq < end { eq + 1 } else { end }
+        let value = match unescape(src[value_at..end]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        if std.bytes.cmp(key, b"xt") is .Equal {
+            if prefix(value, b"urn:btih:") {
+                if v1.is_some() { return .Err(.DuplicateTopic) }
+                let hash = value.view_of()[9..]
+                let decoded = if hash.len() == 40 { decode_hex(hash) } else { base32(hash) }
+                let .Some(digest) = decoded else { return .Err(.InvalidTopic) }
+                v1 = .Some(move digest)
+            } else if prefix(value, b"urn:btmh:") {
+                if v2.is_some() { return .Err(.DuplicateTopic) }
+                let hash = value.view_of()[9..]
+                if hash.len() != 68 || !prefix(hash, b"1220") { return .Err(.InvalidTopic) }
+                let .Some(digest) = decode_hex(hash[4..]) else { return .Err(.InvalidTopic) }
+                v2 = .Some(move digest)
+            }
+        } else if std.bytes.cmp(key, b"dn") is .Equal {
+            if display_name.is_some() { return .Err(.DuplicateName) }
+            let name: Option<str> = try std.text.from_utf8_slice(value)
+            let .Some(s) = name else { return .Err(.InvalidUtf8) }
+            display_name = .Some(move s)
+        } else if std.bytes.cmp(key, b"tr") is .Equal {
+            if trackers.len() >= MAX_TRACKERS { return .Err(.TooManyTrackers) }
+            let url: Option<str> = try std.text.from_utf8_slice(value)
+            let .Some(s) = url else { return .Err(.InvalidUtf8) }
+            trackers.push(move s)
+        }
+        at = if end < src.len() { end + 1 } else { end }
+    }
+    if v1.is_none() && v2.is_none() { return .Err(.MissingTopic) }
+    .Ok(Magnet { v1: move v1, v2: move v2, display_name: move display_name, trackers: move trackers })
+}

@@ -1,0 +1,80 @@
+namespace torrent.magnet
+
+priv fn parsed(uri: str) -> Magnet {
+    let .Ok(m) = parse(uri) else { assert false; return Magnet { v1: .None, v2: .None, display_name: .None, trackers: Vec.new<str>() } }
+    move m
+}
+
+test "v1 hex, escaped name and ordered trackers" {
+    let m = parsed("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=caf%C3%A9+name&tr=https%3A%2F%2Fone%2Fa%3Fx%3D1%26y%3D2&tr=udp%3A%2F%2Ftwo")
+    let .Some(hash) = m.v1 else { assert false; return }
+    assert hash.len() == 20
+    assert hash[0] == 1
+    assert hash[1] == 35
+    assert hash[19] == 103
+    assert m.v2.is_none()
+    let .Some(name) = m.display_name else { assert false; return }
+    assert name == "café name"
+    assert m.trackers.len() == 2
+    assert m.trackers[0] == "https://one/a?x=1&y=2"
+    assert m.trackers[1] == "udp://two"
+}
+
+test "base32 digest independent vector" {
+    let m = parsed("magnet:?xt=urn:btih:AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQT")
+    let .Some(hash) = m.v1 else { assert false; return }
+    assert hash.len() == 20
+    for i in 0..20 { assert hash[i] == i.to_u8() }
+}
+
+test "hybrid and SHA-256 multihash" {
+    let m = parsed("magnet:?xt=urn%3Abtih%3A0000000000000000000000000000000000000000&xt=urn:btmh:1220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    assert m.v1.is_some()
+    let .Some(hash) = m.v2 else { assert false; return }
+    assert hash.len() == 32
+    for i in 0..32 { assert hash[i] == i.to_u8() }
+}
+
+test "recoverable malformed inputs" {
+    assert parse("http:?xt=urn:btih:0000000000000000000000000000000000000000") is .Err(.InvalidScheme)
+    assert parse("magnet:?xt=urn:sha1:unrecognized") is .Err(.MissingTopic)
+    assert parse("magnet:?xt=urn:btih:abcd") is .Err(.InvalidTopic)
+    assert parse("magnet:?xt=urn:btih:AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQ!") is .Err(.InvalidTopic)
+    assert parse("magnet:?xt=urn:btmh:1221bad") is .Err(.InvalidTopic)
+    assert parse("magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=%") is .Err(.MalformedEscape)
+    assert parse("magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=%FF") is .Err(.InvalidUtf8)
+    assert parse("magnet:?xt=urn:btih:0000000000000000000000000000000000000000&xt=urn:btih:0000000000000000000000000000000000000000") is .Err(.DuplicateTopic)
+    assert parse("magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=a&dn=b") is .Err(.DuplicateName)
+}
+
+test "input limits are enforced before decoding" {
+    let uri = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000"
+    for _i in 0..127 { uri.push("&x=1") }
+    assert parse(uri).is_ok()
+    uri.push("&x=1")
+    assert parse(uri) is .Err(.TooManyParameters)
+    let many = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000"
+    for _i in 0..32 { many.push("&tr=x") }
+    assert parse(many).is_ok()
+    many.push("&tr=x")
+    assert parse(many) is .Err(.TooManyTrackers)
+    let long = "magnet:?"
+    for _i in 0..16377 { long.push("x") }
+    assert parse(long) is .Err(.TooLong)
+}
+
+test "byte size boundary and malformed escaped keys" {
+    let uri = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000&x="
+    while uri.len() < MAX_URI_BYTES { uri.push("x") }
+    assert uri.len() == MAX_URI_BYTES
+    assert parse(uri).is_ok()
+    uri.push("x")
+    assert parse(uri) is .Err(.TooLong)
+    assert parse("magnet:?xt=urn:btih:0000000000000000000000000000000000000000&%G0=x") is .Err(.MalformedEscape)
+}
+
+test "base32 is case insensitive and unknown topics may precede known" {
+    let m = parsed("magnet:?xt=urn:other:test&xt=urn:btih:aaaqeayeaudaoCAJBIFQYDIOB4IBCEQT")
+    let .Some(hash) = m.v1 else { assert false; return }
+    for i in 0..20 { assert hash[i] == i.to_u8() }
+}

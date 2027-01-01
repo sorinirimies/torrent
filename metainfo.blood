@@ -1,0 +1,187 @@
+namespace torrent.metainfo
+
+/// Byte range [start, end) in the original metainfo input.
+@derive(Copy)
+pub struct Span { start: u64, end: u64 }
+
+pub struct File {
+    /// Components relative to the torrent root. Single-file torrents use one component.
+    path: Vec<str>
+    length: u64
+    offset: u64
+}
+
+pub struct Metainfo {
+    name: str
+    announce: Option<str>
+    piece_length: u64
+    /// Concatenated 20-byte SHA-1 piece hashes.
+    pieces: Vec<u8>
+    total_length: u64
+    files: Vec<File>
+    multi_file: bool
+    info_span: Span
+    info_hash: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Missing { at: u64 }
+    Type { at: u64 }
+    Invalid { at: u64 }
+    UnsafePath { at: u64 }
+    Limit { at: u64 }
+    Conflict { at: u64 }
+}
+
+priv fn find_key(doc: torrent.bencode.Document, input: [u8], dict: u64, key: [u8]) -> Option<u64> {
+    let end = doc.nodes[dict].next
+    let i = dict + 1
+    while i < end {
+        let k = doc.nodes[i]
+        let value = i + 1
+        if std.bytes.cmp(input[k.payload_start..k.payload_end], key) == .Equal { return .Some(value) }
+        i = doc.nodes[value].next
+    }
+    .None
+}
+
+priv fn required(doc: torrent.bencode.Document, input: [u8], dict: u64, key: [u8]) -> u64 fails { Error } {
+    let .Some(index) = find_key(doc, input, dict, key) else { fail .Missing { at: doc.nodes[dict].start } }
+    index
+}
+
+priv fn number(doc: torrent.bencode.Document, index: u64) -> u64 fails { Error } {
+    let n = doc.nodes[index]
+    if n.kind != .Integer { fail .Type { at: n.start } }
+    if n.integer < 0 { fail Error.Invalid { at: n.start } }
+    n.integer.to_u64()
+}
+
+priv fn text(doc: torrent.bencode.Document, input: [u8], index: u64) -> str fails { Error } {
+    let node = doc.nodes[index]
+    if node.kind != .Bytes { fail .Type { at: node.start } }
+    std.text.from_utf8_slice(input[node.payload_start..node.payload_end]) catch { std.Malformed { .. } => { fail Error.Invalid { at: node.start } } }
+}
+
+priv fn lower_ascii(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+/// Restrictive, platform-independent initial screening. File creation must also
+/// enforce containment and target filesystem-specific collision/symlink rules.
+pub fn safe_component(component: [u8]) -> bool {
+    if component.len() == 0 || component.len() > 255 { return false }
+    if component[component.len() - 1] == '.' || component[component.len() - 1] == ' ' { return false }
+    for c in component {
+        if c < 32 || c == 127 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { return false }
+    }
+    let utf8: Option<()> = try std.bytes.validate_utf8(component)
+    if utf8 is .None { return false }
+    // Windows reserves device names even when followed by an extension.
+    let base: u64 = 0
+    while base < component.len() && component[base] != '.' { base = base + 1 }
+    if base == 3 {
+        let a = lower_ascii(component[0])
+        let b = lower_ascii(component[1])
+        let c = lower_ascii(component[2])
+        if (a == 'c' && b == 'o' && c == 'n') || (a == 'p' && b == 'r' && c == 'n') || (a == 'a' && b == 'u' && c == 'x') || (a == 'n' && b == 'u' && c == 'l') { return false }
+    }
+    if base == 4 {
+        let a = lower_ascii(component[0])
+        let b = lower_ascii(component[1])
+        let c = lower_ascii(component[2])
+        let d = component[3]
+        if d >= '1' && d <= '9' && ((a == 'c' && b == 'o' && c == 'm') || (a == 'l' && b == 'p' && c == 't')) { return false }
+    }
+    true
+}
+
+priv fn component(doc: torrent.bencode.Document, input: [u8], index: u64) -> str fails { Error } {
+    let n = doc.nodes[index]
+    if n.kind != .Bytes { fail .Type { at: n.start } }
+    if !safe_component(input[n.payload_start..n.payload_end]) { fail .UnsafePath { at: n.start } }
+    text(doc, input, index)?
+}
+
+priv fn same_or_prefix(a: File, b: File, mut budget: u64, at: u64) -> bool fails { Error } {
+    let count = if a.path.len() < b.path.len() { a.path.len() } else { b.path.len() }
+    for i in 0u64..count {
+        // Bound cumulative string-comparison work on adversarial long prefixes.
+        let cost = a.path[i].len() + b.path[i].len() + 1
+        if cost > budget { fail Error.Limit { at } }
+        budget = budget - cost
+        if a.path[i] != b.path[i] { return false }
+    }
+    true
+}
+
+/// Parse a BEP 3 torrent, preserving the original encoded info dictionary span.
+/// Bencode input, nesting, nodes, and string lengths are subject to caller limits.
+/// File count and component count are additionally capped at 4096 and 64;
+/// pairwise path comparisons have a cumulative 64 MiB work budget.
+pub fn parse(input: [u8], limits: torrent.bencode.Limits) -> Metainfo fails { Error, torrent.bencode.Error } {
+    let doc = torrent.bencode.parse(input, limits)?
+    if doc.nodes[0].kind != .Dictionary { fail .Type { at: 0 } }
+    let info = required(doc, input, 0, b"info")?
+    let inode = doc.nodes[info]
+    if inode.kind != .Dictionary { fail .Type { at: inode.start } }
+    let name = component(doc, input, required(doc, input, info, b"name")?)?
+    let plen = number(doc, required(doc, input, info, b"piece length")?)?
+    if plen == 0 { fail Error.Invalid { at: inode.start } }
+    let pieces_index = required(doc, input, info, b"pieces")?
+    let pnode = doc.nodes[pieces_index]
+    if pnode.kind != .Bytes { fail .Type { at: pnode.start } }
+    let pieces_len = pnode.payload_end - pnode.payload_start
+    if pieces_len % 20 != 0 { fail Error.Invalid { at: pnode.start } }
+    let files_key = find_key(doc, input, info, b"files")
+    let length_key = find_key(doc, input, info, b"length")
+    if (files_key is .Some(_)) == (length_key is .Some(_)) { fail Error.Invalid { at: inode.start } }
+    let files = Vec.new<File>()
+    let total: u64 = 0
+    let comparison_budget: u64 = 67108864
+    let multi = files_key is .Some(_)
+    if length_key is .Some(length_index) {
+        let len = number(doc, length_index)?
+        let path = Vec.new<str>()
+        path.push(name.clone())
+        files.push(File { path: move path, length: len, offset: 0 })
+        total = len
+    } else if files_key is .Some(list_index) {
+        let list = doc.nodes[list_index]
+        if list.kind != .List { fail .Type { at: list.start } }
+        let i = list_index + 1
+        while i < list.next {
+            let item = doc.nodes[i]
+            if item.kind != .Dictionary { fail .Type { at: item.start } }
+            if files.len() >= 4096 { fail Error.Limit { at: item.start } }
+            let len = number(doc, required(doc, input, i, b"length")?)?
+            if len > std.u64.MAX - total { fail Error.Invalid { at: item.start } }
+            let path_index = required(doc, input, i, b"path")?
+            let path_node = doc.nodes[path_index]
+            if path_node.kind != .List { fail .Type { at: path_node.start } }
+            let path = Vec.new<str>()
+            let j = path_index + 1
+            while j < path_node.next {
+                if path.len() >= 64 { fail Error.Limit { at: path_node.start } }
+                path.push(component(doc, input, j)?)
+                j = doc.nodes[j].next
+            }
+            if path.len() == 0 { fail .UnsafePath { at: path_node.start } }
+            let f = File { path: move path, length: len, offset: total }
+            for previous in files { if same_or_prefix(previous, f, mut comparison_budget, item.start)? { fail .Conflict { at: item.start } } }
+            files.push(move f)
+            total = total + len
+            i = item.next
+        }
+        if files.len() == 0 { fail Error.Invalid { at: list.start } }
+    }
+    let count = total / plen + if total % plen == 0 { 0u64 } else { 1u64 }
+    if count != pieces_len / 20 { fail Error.Invalid { at: pnode.start } }
+    let pieces = Vec.new<u8>()
+    pieces.push_bytes(input[pnode.payload_start..pnode.payload_end])
+    let announce: Option<str> = if find_key(doc, input, 0, b"announce") is .Some(a) { .Some(text(doc, input, a)?) } else { .None }
+    let span = Span { start: inode.start, end: inode.end }
+    let hash = torrent.sha1.digest(input[span.start..span.end])
+    Metainfo { name: move name, announce: move announce, piece_length: plen, pieces: move pieces, total_length: total, files: move files, multi_file: multi, info_span: span, info_hash: move hash }
+}

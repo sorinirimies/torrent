@@ -1,0 +1,114 @@
+namespace torrent.peer_wire
+
+priv fn same(a: [u8], b: [u8]) -> bool { std.bytes.cmp(a, b) is .Equal }
+
+priv fn example_handshake() -> Handshake {
+    Handshake {
+        reserved: copy_bytes(b"12345678"),
+        info_hash: copy_bytes(b"abcdefghijklmnopqrst"),
+        peer_id: copy_bytes(b"ABCDEFGHIJKLMNOPQRST"),
+    }
+}
+
+priv fn encoded(message: Message, limit: u32) -> Vec<u8> {
+    match encode_frame(message, limit) {
+        .Ready(out) => out,
+        .Error(_) => Vec.new<u8>(),
+    }
+}
+
+test "handshake uses standard bytes and incremental parsing" {
+    let h = example_handshake()
+    let .Ready(out) = encode_handshake(h) else { assert false; return }
+    assert out.len() == 68
+    assert out[0] == 19u8
+    assert same(out.view_of()[1..20], b"BitTorrent protocol")
+    assert same(out.view_of()[20..28], b"12345678")
+    assert same(out.view_of()[28..48], b"abcdefghijklmnopqrst")
+    assert same(out.view_of()[48..68], b"ABCDEFGHIJKLMNOPQRST")
+    for i in 0..68 {
+        assert decode_handshake(out.view_of()[0..i]) is .NeedMore
+    }
+    let .Ready { handshake, consumed } = decode_handshake(out) else { assert false; return }
+    assert consumed == 68
+    assert same(handshake.peer_id, b"ABCDEFGHIJKLMNOPQRST")
+    assert same(handshake.info_hash, b"abcdefghijklmnopqrst")
+    assert same(handshake.reserved, b"12345678")
+    out.push(42u8)
+    let .Ready { consumed: n, .. } = decode_handshake(out) else { assert false; return }
+    assert n == 68
+}
+
+test "handshake rejects invalid protocol and field sizes" {
+    assert decode_handshake(b"x") is .Error(.InvalidHandshake)
+    let bad = Vec.new<u8>()
+    bad.push(19u8)
+    bad.push_bytes(b"BitTorrenu")
+    assert decode_handshake(bad) is .Error(.InvalidHandshake)
+    let h = Handshake { reserved: Vec.new<u8>(), info_hash: copy_bytes(b"abcdefghijklmnopqrst"), peer_id: copy_bytes(b"ABCDEFGHIJKLMNOPQRST") }
+    assert encode_handshake(h) is .Error(.InvalidHandshakeField)
+}
+
+test "keepalive and control frames are exactly encoded" {
+    assert same(encoded(.KeepAlive, 0), [0u8, 0, 0, 0])
+    assert same(encoded(.Choke, 1), [0u8, 0, 0, 1, 0])
+    assert same(encoded(.Unchoke, 1), [0u8, 0, 0, 1, 1])
+    assert same(encoded(.Interested, 1), [0u8, 0, 0, 1, 2])
+    assert same(encoded(.NotInterested, 1), [0u8, 0, 0, 1, 3])
+    assert decode_frame([0u8, 0, 0, 1, 0], 1) is .Ready { message: .Choke, consumed: 5 }
+    assert decode_frame([0u8, 0, 0, 1, 1], 1) is .Ready { message: .Unchoke, consumed: 5 }
+    assert decode_frame([0u8, 0, 0, 1, 2], 1) is .Ready { message: .Interested, consumed: 5 }
+    assert decode_frame([0u8, 0, 0, 1, 3], 1) is .Ready { message: .NotInterested, consumed: 5 }
+    assert encode_frame(.Choke, 0) is .Error(.FrameTooLarge)
+    assert decode_frame([0u8, 0, 0, 0, 7], 0) is .Ready { message: .KeepAlive, consumed: 4 }
+}
+
+test "message bytes and big endian integers" {
+    let have = encoded(.Have { index: 0x12345678u32 }, 5)
+    assert same(have, [0u8, 0, 0, 5, 4, 0x12, 0x34, 0x56, 0x78])
+    assert decode_frame(have, 5) is .Ready { message: .Have { index: 0x12345678u32 }, consumed: 9 }
+    let req = BlockRequest { index: 1, begin: 0x1234, length: 0x4000 }
+    let expected = [0u8, 0, 0, 13, 6, 0, 0, 0, 1, 0, 0, 0x12, 0x34, 0, 0, 0x40, 0]
+    let wire = encoded(.Request(req), 13)
+    assert same(wire, expected)
+    let .Ready { message: .Request(decoded), consumed } = decode_frame(wire, 13) else { assert false; return }
+    assert consumed == 17
+    assert decoded.index == 1
+    assert decoded.begin == 0x1234
+    assert decoded.length == 0x4000
+    let cancel = encoded(.Cancel(req), 13)
+    assert same(cancel, [0u8, 0, 0, 13, 8, 0, 0, 0, 1, 0, 0, 0x12, 0x34, 0, 0, 0x40, 0])
+    let .Ready { message: .Cancel(decoded_cancel), consumed: 17 } = decode_frame(cancel, 13) else { assert false; return }
+    assert decoded_cancel == req
+}
+
+test "piece and bitfield are copied and framed incrementally" {
+    let wire = encoded(.Piece { index: 7, begin: 9, block: copy_bytes(b"abc") }, 12)
+    assert same(wire, [0u8, 0, 0, 12, 7, 0, 0, 0, 7, 0, 0, 0, 9, 97, 98, 99])
+    for i in 0..wire.len() {
+        assert decode_frame(wire.view_of()[0..i], 12) is .NeedMore
+    }
+    let .Ready { message: .Piece { index, begin, block }, consumed } = decode_frame(wire, 12) else { assert false; return }
+    assert index == 7
+    assert begin == 9
+    assert same(block, b"abc")
+    assert consumed == 16
+    let b = encoded(.Bitfield { bits: copy_bytes(b"\xff\x01") }, 3)
+    assert same(b, [0u8, 0, 0, 3, 5, 255, 1])
+    let .Ready { message: .Bitfield { bits }, consumed: 7 } = decode_frame(b, 3) else { assert false; return }
+    assert same(bits, [255u8, 1])
+    assert encode_frame(.Bitfield { bits: copy_bytes(b"ab") }, 2) is .Error(.FrameTooLarge)
+}
+
+test "limits malformed messages unknown ids and coalesced frames" {
+    assert decode_frame([0xffu8, 0xff, 0xff, 0xff], 16384) is .Error(.FrameTooLarge)
+    assert decode_frame([0u8, 0, 0, 2, 0], 10) is .Error(.InvalidMessageLength)
+    assert decode_frame([0u8, 0, 0, 4, 4], 10) is .Error(.InvalidMessageLength)
+    assert decode_frame([0u8, 0, 0, 12, 6], 20) is .Error(.InvalidMessageLength)
+    assert decode_frame([0u8, 0, 0, 8, 7], 20) is .Error(.InvalidMessageLength)
+    assert decode_frame([0u8, 0, 0, 1, 9], 1) is .Error(.UnknownMessage { id: 9 })
+    assert encode_frame(.Piece { index: 0, begin: 0, block: copy_bytes(b"abc") }, 11) is .Error(.FrameTooLarge)
+    let stream = [0u8, 0, 0, 1, 1, 0, 0, 0, 1, 0]
+    assert decode_frame(stream, 1) is .Ready { message: .Unchoke, consumed: 5 }
+    assert decode_frame(stream[5..10], 1) is .Ready { message: .Choke, consumed: 5 }
+}

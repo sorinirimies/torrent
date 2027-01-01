@@ -1,0 +1,109 @@
+namespace torrent.piece
+
+priv fn abc_hash() -> [u8; 20] {
+    [0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e,
+     0x25, 0x71, 0x78, 0x50, 0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d]
+}
+
+priv fn new_abc() -> Piece {
+    let .Some(p) = new(3, abc_hash()) else { assert false; return new_abc() }
+    p
+}
+
+test "piece rejects invalid lengths before allocation" {
+    assert new(0, abc_hash()).is_none()
+    assert new(MAX_PIECE_BYTES + 1, abc_hash()).is_none()
+    assert new(std.u64.MAX, abc_hash()).is_none()
+}
+
+test "piece verifies known SHA-1 abc and exposes only verified bytes" {
+    let p = new_abc()
+    assert p.verified_copy().is_none()
+    assert p.verify() == Verification.Incomplete
+    let .Some(req) = p.next_request() else { assert false; return }
+    assert req == (Request { offset: 0, length: 3 })
+    assert p.submit(0, b"abc") == Submit.Accepted
+    assert p.verified_copy().is_none()
+    assert p.verify() == Verification.Verified
+    assert p.verify() == Verification.Verified
+    assert p.is_verified()
+    let .Some(data) = p.verified_copy() else { assert false; return }
+    assert data.len() == 3
+    assert data[0] == 97 && data[1] == 98 && data[2] == 99
+    assert p.submit(0, b"xyz") == Submit.AlreadyVerified
+    assert p.next_request().is_none()
+}
+
+test "piece mismatch resets all reservations and can recover" {
+    let p = new_abc()
+    let .Some(req) = p.next_request() else { assert false; return }
+    assert p.submit(req.offset, b"bad") == Submit.Accepted
+    assert p.verify() == Verification.HashMismatch
+    assert p.received_blocks() == 0
+    assert p.verified_copy().is_none()
+    assert p.submit(0, b"abc") == Submit.NotRequested
+    let .Some(retry) = p.next_request() else { assert false; return }
+    assert retry == req
+    assert p.submit(retry.offset, b"abc") == Submit.Accepted
+    assert p.verify() == Verification.Verified
+}
+
+test "piece scheduling accepts out of order blocks and retries cancellation" {
+    let .Some(p) = new(BLOCK_BYTES + 3, abc_hash()) else { assert false; return }
+    assert p.block_count() == 2
+    let .Some(first) = p.next_request() else { assert false; return }
+    let .Some(last) = p.next_request() else { assert false; return }
+    assert first == (Request { offset: 0, length: BLOCK_BYTES })
+    assert last == (Request { offset: BLOCK_BYTES, length: 3 })
+    assert p.next_request().is_none()
+    assert p.submit(BLOCK_BYTES, b"abc") == Submit.Accepted
+    assert p.submit(BLOCK_BYTES, b"abc") == Submit.AlreadyReceived
+    assert !p.cancel(last)
+    assert p.cancel(first)
+    assert !p.cancel(first)
+    let .Some(retry) = p.next_request() else { assert false; return }
+    assert retry == first
+    assert p.verify() == Verification.Incomplete
+    assert p.received_blocks() == 1
+    let block = Vec.filled<u8>(BLOCK_BYTES, 0)
+    assert p.submit(retry.offset, block) == Submit.Accepted
+    assert p.verify() == Verification.HashMismatch
+    assert p.received_blocks() == 0
+    assert p.next_request().is_some()
+}
+
+test "piece rejects malformed or unsolicited data without losing reservation" {
+    let p = new_abc()
+    assert p.submit(0, b"abc") == Submit.NotRequested
+    let .Some(req) = p.next_request() else { assert false; return }
+    assert p.submit(1, b"abc") == Submit.InvalidRange
+    assert p.submit(3, b"abc") == Submit.InvalidRange
+    assert p.submit(std.u64.MAX, b"abc") == Submit.InvalidRange
+    assert p.submit(0, b"ab") == Submit.InvalidRange
+    assert !p.cancel(Request { offset: 0, length: 2 })
+    assert p.submit(req.offset, b"abc") == Submit.Accepted
+    assert p.verify() == Verification.Verified
+}
+
+test "piece verifies out of order multi block data" {
+    // sha1sum of 16384 zero bytes followed by ASCII abc.
+    let digest: [u8; 20] = [0xda, 0xcd, 0x13, 0xce, 0x13, 0x65, 0xe5, 0xca, 0x42, 0x55,
+                            0x92, 0xe9, 0x34, 0x73, 0xfe, 0x41, 0xaa, 0x52, 0xd8, 0x2a]
+    let .Some(p) = new(BLOCK_BYTES + 3, digest) else { assert false; return }
+    let .Some(first) = p.next_request() else { assert false; return }
+    let .Some(last) = p.next_request() else { assert false; return }
+    assert p.submit(last.offset, b"abc") == Submit.Accepted
+    let block = Vec.filled<u8>(BLOCK_BYTES, 0)
+    assert p.submit(first.offset, block) == Submit.Accepted
+    assert p.verify() == Verification.Verified
+    let .Some(bytes) = p.verified_copy() else { assert false; return }
+    assert bytes.len() == BLOCK_BYTES + 3
+    assert bytes[0] == 0 && bytes[BLOCK_BYTES - 1] == 0
+    assert bytes[BLOCK_BYTES] == 97 && bytes[BLOCK_BYTES + 2] == 99
+}
+
+test "piece accepts the configured maximum length" {
+    let .Some(p) = new(MAX_PIECE_BYTES, abc_hash()) else { assert false; return }
+    assert p.length() == MAX_PIECE_BYTES
+    assert p.block_count() == MAX_PIECE_BYTES / BLOCK_BYTES
+}

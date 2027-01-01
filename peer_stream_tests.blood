@@ -1,0 +1,36 @@
+namespace torrent.peer_stream
+
+@target(os: "linux")
+@timeout(ms: 3000)
+test "loopback handshake, back-to-back frames and oversized prefix" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let listener = std.sys.Net.listen(local, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port }
+        let client = torrent.transport.connect(addr, 1000)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        let reserved = Vec.new<u8>()
+        reserved.push_bytes(b"\x00\x00\x00\x00\x00\x00\x00\x00")
+        let info_hash = Vec.new<u8>()
+        info_hash.push_bytes(b"01234567890123456789")
+        let peer_id = Vec.new<u8>()
+        peer_id.push_bytes(b"abcdefghijklmnopqrst")
+        send_handshake(client, torrent.peer_wire.Handshake { reserved: move reserved, info_hash: move info_hash, peer_id: move peer_id }, 1000)?
+        send_message(client, .Interested, 64, 1000)?
+        send_message(client, .KeepAlive, 64, 1000)?
+        let incoming = receive_handshake(server, b"01234567890123456789", 1000)?
+        assert incoming.peer_id[0] == 97
+        assert match receive_message(server, 64, 1000)? { .Interested => true, _ => false }
+        assert match receive_message(server, 64, 1000)? { .KeepAlive => true, _ => false }
+        torrent.transport.write_all(client, b"\x00\x00\x00\xff", 1000)?
+        let rejected = try { receive_message(server, 64, 1000)?; false } catch {
+            torrent.peer_wire.WireError.FrameTooLarge => true,
+            _ => ?
+        }
+        assert rejected
+    }
+}

@@ -1,0 +1,82 @@
+namespace torrent.metainfo
+
+priv fn accepted(input: [u8]) -> bool {
+    try { let _ = parse(input, .{})?; true } catch {
+        Error.Missing { .. } | Error.Type { .. } | Error.Invalid { .. } | Error.UnsafePath { .. } | Error.Limit { .. } | Error.Conflict { .. } | torrent.bencode.Error.Invalid { .. } | torrent.bencode.Error.NonCanonical { .. } | torrent.bencode.Error.Limit { .. } | torrent.bencode.Error.Overflow { .. } | torrent.bencode.Error.Trailing { .. } => false
+    }
+}
+
+priv fn is_conflict(input: [u8]) -> bool fails { Error, torrent.bencode.Error } {
+    try { let _ = parse(input, .{})?; false } catch { Error.Conflict { .. } => true, _ => ? }
+}
+
+priv fn is_unsafe_path(input: [u8]) -> bool fails { Error, torrent.bencode.Error } {
+    try { let _ = parse(input, .{})?; false } catch { Error.UnsafePath { .. } => true, _ => ? }
+}
+
+test "single file parses and hashes original info bytes" {
+    let input = b"d8:announce14:http://tracker4:infod6:lengthi5e4:name1:x12:piece lengthi4e6:pieces40:0000000000000000000000000000000000000000ee"
+    let m = parse(input, .{})?
+    assert m.name == "x"
+    assert m.announce is .Some(_)
+    assert m.total_length == 5
+    assert m.piece_length == 4
+    assert m.pieces.len() == 40
+    assert m.files.len() == 1
+    assert m.files[0].path[0] == "x"
+    assert m.files[0].length == 5
+    assert !m.multi_file
+    assert input[m.info_span.start..m.info_span.end] == b"d6:lengthi5e4:name1:x12:piece lengthi4e6:pieces40:0000000000000000000000000000000000000000e"
+    assert m.info_hash == b"\xc7\xeb\x41\x84\x1a\x5d\x61\x6e\x36\x69\xea\x89\x60\x7e\xe5\x5a\xb1\xf5\xd7\xae"
+}
+
+test "multi file offsets and paths" {
+    let input = b"d4:infod5:filesld6:lengthi2e4:pathl1:aeed6:lengthi1e4:pathl3:dir1:beee4:name4:root12:piece lengthi4e6:pieces20:00000000000000000000ee"
+    let m = parse(input, .{})?
+    assert m.multi_file
+    assert m.total_length == 3
+    assert m.files.len() == 2
+    assert m.files[0].offset == 0
+    assert m.files[1].offset == 2
+    assert m.files[1].path.len() == 2
+    assert m.files[1].path[0] == "dir"
+    assert m.files[1].path[1] == "b"
+    assert m.announce is .None
+}
+
+test "safe component validation rejects unsafe names" {
+    assert safe_component(b"file.txt")
+    assert safe_component(b"CONtent")
+    assert !safe_component(b"")
+    assert !safe_component(b".")
+    assert !safe_component(b"..")
+    assert !safe_component(b"a/b")
+    assert !safe_component(b"a\\b")
+    assert !safe_component(b"a:stream")
+    assert !safe_component(b"a\x00b")
+    assert !safe_component(b"a.")
+    assert !safe_component(b"CON.txt")
+    assert !safe_component(b"lPt1")
+    assert !safe_component(b"\xff")
+}
+
+test "metainfo rejects missing and invalid fields" {
+    assert !accepted(b"de")
+    assert !accepted(b"d4:infod6:lengthi-1e4:name1:x12:piece lengthi4e6:pieces0:ee")
+    assert !accepted(b"d4:infod6:lengthi1e4:name1:x12:piece lengthi0e6:pieces20:00000000000000000000ee")
+    assert !accepted(b"d4:infod6:lengthi1e4:name1:x12:piece lengthi4e6:pieces0:ee")
+    assert !accepted(b"d4:infod6:lengthi1e4:name2:..12:piece lengthi4e6:pieces20:00000000000000000000ee")
+    assert !accepted(b"d4:infod6:lengthi1e4:name1:x12:piece lengthi4e6:pieces1:0ee")
+    assert !accepted(b"d4:infod5:filesle6:lengthi0e4:name1:x12:piece lengthi4e6:pieces0:ee")
+}
+
+test "empty file has no pieces" {
+    let m = parse(b"d4:infod6:lengthi0e4:name1:x12:piece lengthi4e6:pieces0:ee", .{})?
+    assert m.total_length == 0
+    assert m.pieces.len() == 0
+}
+
+test "rejects conflicting paths" {
+    assert is_conflict(b"d4:infod5:filesld6:lengthi1e4:pathl1:aeed6:lengthi1e4:pathl1:a1:beee4:name1:x12:piece lengthi4e6:pieces20:00000000000000000000ee")?
+    assert is_unsafe_path(b"d4:infod5:filesld6:lengthi1e4:pathl2:..eee4:name1:x12:piece lengthi4e6:pieces20:00000000000000000000ee")?
+}

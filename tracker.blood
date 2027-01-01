@@ -1,0 +1,179 @@
+namespace torrent.tracker
+
+/// HTTP and BEP 15 tracker announce data. Counters are byte counts.
+@derive(Copy, Eq)
+pub enum Event { None, Completed, Started, Stopped }
+
+pub struct Announce {
+    info_hash: [u8; 20],
+    peer_id: [u8; 20],
+    downloaded: u64,
+    left: u64,
+    uploaded: u64,
+    event: Event,
+    port: u16,
+    /// -1 requests the tracker default; other negative values are invalid.
+    num_want: i32,
+    /// UDP announce key, chosen by the client.
+    key: u32,
+}
+
+@derive(Copy, Eq)
+pub enum TrackerError {
+    InvalidNumWant,
+    Truncated,
+    InvalidLength,
+    TooManyPeers,
+    MessageTooLong,
+    UnexpectedAction,
+    TransactionMismatch,
+    TrackerFailure,
+}
+
+@derive(Copy, Eq)
+pub enum AddressFamily { IPv4, IPv6 }
+
+pub struct Peer { address: Vec<u8>, port: u16 }
+pub struct AnnounceResponse {
+    interval: u32,
+    leechers: u32,
+    seeders: u32,
+    peers: Vec<Peer>,
+}
+
+priv fn event_code(event: Event) -> u32 {
+    match event { .None => 0, .Completed => 1, .Started => 2, .Stopped => 3 }
+}
+
+priv fn append_percent(mut out: str, bytes: [u8]) {
+    let hex = b"0123456789ABCDEF"
+    for c in bytes {
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126 {
+            out.push_byte(c)
+        } else {
+            out.push_byte(37)
+            out.push_byte(hex[(c / 16).to_u64()] & 127)
+            out.push_byte(hex[(c % 16).to_u64()] & 127)
+        }
+    }
+}
+
+/// Returns the query without a leading '?' or a base URL. All 20 hash/id bytes
+/// are encoded as bytes, not text. Caller handles existing URL query/fragment.
+pub fn http_announce_query(a: Announce) -> Result<str, TrackerError> {
+    if a.num_want < -1 { return .Err(.InvalidNumWant) }
+    let out = "info_hash="
+    append_percent(mut out, a.info_hash)
+    out.push("&peer_id=")
+    append_percent(mut out, a.peer_id)
+    out.push("&port=${a.port}&uploaded=${a.uploaded}&downloaded=${a.downloaded}&left=${a.left}&compact=1")
+    if a.num_want >= 0 { out.push("&numwant=${a.num_want}") }
+    match a.event {
+        .None => (),
+        .Completed => out.push("&event=completed"),
+        .Started => out.push("&event=started"),
+        .Stopped => out.push("&event=stopped"),
+    }
+    .Ok(out)
+}
+
+/// BEP 15 connection request. Caller owns the random transaction id and retry policy.
+pub fn udp_connect_request(transaction: u32) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    out.push_u64_be(0x41727101980)
+    out.push_u32_be(0)
+    out.push_u32_be(transaction)
+    out
+}
+
+/// BEP 15 announce request, including the default (-1) num_want sentinel.
+pub fn udp_announce_request(connection_id: u64, transaction: u32, a: Announce) -> Result<Vec<u8>, TrackerError> {
+    if a.num_want < -1 { return .Err(.InvalidNumWant) }
+    let out = Vec.new<u8>()
+    out.push_u64_be(connection_id)
+    out.push_u32_be(1)
+    out.push_u32_be(transaction)
+    out.push_bytes(a.info_hash)
+    out.push_bytes(a.peer_id)
+    out.push_u64_be(a.downloaded)
+    out.push_u64_be(a.left)
+    out.push_u64_be(a.uploaded)
+    out.push_u32_be(event_code(a.event))
+    out.push_u32_be(0)
+    out.push_u32_be(a.key)
+    if a.num_want == -1 { out.push_u32_be(0xffffffff) }
+    else { out.push_u32_be(a.num_want.to_u32()) }
+    out.push_u16_be(a.port)
+    .Ok(out)
+}
+
+priv fn read_u16(bytes: [u8], at: u64) -> u16 {
+    bytes[at].to_u16() * 256 + bytes[at + 1].to_u16()
+}
+priv fn read_u32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() * 16777216 + bytes[at + 1].to_u32() * 65536 + bytes[at + 2].to_u32() * 256 + bytes[at + 3].to_u32()
+}
+priv fn read_u64(bytes: [u8], at: u64) -> u64 {
+    read_u32(bytes, at).to_u64() * 4294967296 + read_u32(bytes, at + 4).to_u64()
+}
+
+/// Compact peer lists contain fixed-width IPv4 (6 byte) or IPv6 (18 byte) entries.
+/// The bound is applied before allocating any peer records.
+pub fn compact_peers(bytes: [u8], family: AddressFamily, max_peers: u64) -> Result<Vec<Peer>, TrackerError> {
+    let address_len: u64 = match family { .IPv4 => 4, .IPv6 => 16 }
+    let width = address_len + 2
+    if bytes.len() % width != 0 { return .Err(.InvalidLength) }
+    let count = bytes.len() / width
+    if count > max_peers { return .Err(.TooManyPeers) }
+    let peers = Vec.with_capacity<Peer>(count)
+    for i in 0..count {
+        let at = i * width
+        let address = Vec.new<u8>()
+        address.push_bytes(bytes[at..at + address_len])
+        peers.push(Peer { address, port: read_u16(bytes, at + address_len) })
+    }
+    .Ok(peers)
+}
+
+priv fn validate_header(bytes: [u8], transaction: u32, action: u32) -> Result<(), TrackerError> {
+    if bytes.len() < 8 { return .Err(.Truncated) }
+    if read_u32(bytes, 4) != transaction { return .Err(.TransactionMismatch) }
+    let got = read_u32(bytes, 0)
+    if got == 3 && action != 3 { return .Err(.TrackerFailure) }
+    if got != action { return .Err(.UnexpectedAction) }
+    .Ok(())
+}
+
+/// Decode the raw tracker-provided error bytes after validating the transaction.
+/// The message need not be UTF-8. Limit it before allocating.
+pub fn udp_error_response(bytes: [u8], transaction: u32, max_message_bytes: u64) -> Result<Vec<u8>, TrackerError> {
+    let result = validate_header(bytes, transaction, 3)
+    if result is .Err(e) { return .Err(e) }
+    if bytes.len() - 8 > max_message_bytes { return .Err(.MessageTooLong) }
+    let message = Vec.new<u8>()
+    message.push_bytes(bytes[8..])
+    .Ok(message)
+}
+
+/// Decode a connection response. Extensions past the required 16-byte header
+/// are ignored as required by BEP 15.
+pub fn udp_connect_response(bytes: [u8], transaction: u32) -> Result<u64, TrackerError> {
+    let result = validate_header(bytes, transaction, 0)
+    if result is .Err(e) { return .Err(e) }
+    if bytes.len() < 16 { return .Err(.Truncated) }
+    .Ok(read_u64(bytes, 8))
+}
+
+/// Decode an announce datagram for the address family used for the tracker.
+pub fn udp_announce_response(bytes: [u8], transaction: u32, family: AddressFamily, max_peers: u64) -> Result<AnnounceResponse, TrackerError> {
+    let result = validate_header(bytes, transaction, 1)
+    if result is .Err(e) { return .Err(e) }
+    if bytes.len() < 20 { return .Err(.Truncated) }
+    let result = compact_peers(bytes[20..], family, max_peers)
+    match move result {
+        .Err(e) => .Err(e),
+        .Ok(peers) => .Ok(AnnounceResponse {
+            interval: read_u32(bytes, 8), leechers: read_u32(bytes, 12), seeders: read_u32(bytes, 16), peers,
+        }),
+    }
+}

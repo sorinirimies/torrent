@@ -1,20 +1,29 @@
 # Torrent
 
-A native BitTorrent protocol library in [Blood](https://github.com/anomalyco/blood).
+Native BitTorrent protocol building blocks for the [Blood language](https://github.com/anomalyco/blood). This is a library in development, not a complete BitTorrent client.
 
-**Status:** repository scaffold only. No protocol support yet.
+| Namespace | Implemented |
+| --- | --- |
+| `torrent.bencode` | Bounded canonical decoding with raw byte spans; integer, string, list, and dictionary encoding |
+| `torrent.metainfo` | BEP 3 single- and multi-file metainfo, exact raw `info` SHA-1, piece and path checks |
+| `torrent.peer_wire` | Incremental BEP 3 handshakes, keepalives, and message IDs 0–8 |
+| `torrent.peer_stream`, `torrent.transport` | TCP framing, swarm handshake validation, bounded reads and writes |
+| `torrent.tracker` | HTTP announce query and compact response codecs; BEP 15 UDP codecs; IPv4 and IPv6 peers |
+| `torrent.magnet` | Magnet URI parsing for v1 and v2 topics, names, and tracker URLs |
+| `torrent.piece` | Single-piece block scheduling, reassembly, and SHA-1 verification |
 
-## Development
+Not yet implemented: tracker network clients, a swarm session or multi-piece scheduler, safe filesystem storage, end-to-end downloading and seeding, DHT, peer exchange, metadata exchange, or v2/hybrid transfers. Parsing v2 magnet topics does not imply v2 protocol support. HTTP tracker decoding currently requires canonical bencode and compact peers.
 
-Use the official Blood compiler. This scaffold was verified with Blood 0.0.29 on Linux x86-64. Blood is pre-alpha; compiler and standard library APIs may change.
+TCP callers provide Blood's `Net` and `Tasks` services and must discard sockets after failed framed I/O. Timeout behavior depends on concurrent task execution and is not a hard deadline under task-pool exhaustion. Metainfo path screening does not replace filesystem containment or target-specific collision checks. SHA-1 is used for v1 protocol compatibility, not authentication. Independent client interoperability has not been verified.
+
+## Verify
+
+Blood 0.0.29 on Linux x86-64. Blood is pre-alpha; compiler and standard library APIs may change.
 
 ```sh
 blood check
 blood lint
+blood test
+blood test --release
+blood test --guard
 ```
-
-## Planned milestones
-
-1. BitTorrent v1 metainfo (BEP 3): bounded bencode parsing, raw `info` hashing, and peer-wire codecs.
-2. Working v1 transfers: tracker discovery, TCP peer sessions, verified piece storage, and seeding. Verify against an independent client.
-3. Magnet metadata exchange, DHT, peer exchange, and BitTorrent v2/hybrid support. Track supported BEPs explicitly.
