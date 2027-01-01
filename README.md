@@ -11,6 +11,7 @@ Native BitTorrent protocol building blocks for the [Blood language](https://gith
 | `torrent.tracker` | HTTP announce query and compact response codecs; BEP 15 UDP codecs; IPv4 and IPv6 peers |
 | `torrent.magnet` | Magnet URI parsing for v1 and v2 topics, names, and tracker URLs |
 | `torrent.piece` | Single-piece block scheduling, reassembly, and SHA-1 verification |
+| `torrent.storage` | Verify a v1 piece and map it to byte ranges across files; caller owns filesystem I/O |
 
 Not yet implemented: tracker network clients, a swarm session or multi-piece scheduler, safe filesystem storage, end-to-end downloading and seeding, DHT, peer exchange, metadata exchange, or v2/hybrid transfers. Parsing v2 magnet topics does not imply v2 protocol support. HTTP tracker decoding currently requires canonical bencode and compact peers.
 

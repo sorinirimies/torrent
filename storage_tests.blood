@@ -1,0 +1,24 @@
+namespace torrent.storage
+
+priv fn fixture() -> torrent.metainfo.Metainfo fails { torrent.metainfo.Error, torrent.bencode.Error } {
+    torrent.metainfo.parse(b"d4:infod5:filesld6:lengthi2e4:pathl1:aeed6:lengthi0e4:pathl1:beed6:lengthi4e4:pathl1:ceee4:name4:root12:piece lengthi4e6:pieces40:\x81\xfe\x8b\xfe\x87\x57\x6c\x3e\xcb\x22\x42\x6f\x8e\x57\x84\x73\x82\x91\x7a\xcf\xf8\x22\x05\x14\x71\x95\x7b\x7b\xbe\xbb\x8a\xb0\x88\xfe\x9b\xd6\xd1\x4f\x42\x61ee", .{})?
+}
+
+test "verified spans cross files and skip empty files" {
+    let m = fixture()?
+    let first = verified_segments(m, 0, b"abcd")?
+    assert first.len() == 2
+    assert first[0] == Segment { file_index: 0, file_offset: 0, piece_offset: 0, length: 2 }
+    assert first[1] == Segment { file_index: 2, file_offset: 0, piece_offset: 2, length: 2 }
+    let last = verified_segments(m, 1, b"ef")?
+    assert last.len() == 1
+    assert last[0] == Segment { file_index: 2, file_offset: 2, piece_offset: 0, length: 2 }
+}
+
+test "unverified payload and invalid index cannot produce write spans" {
+    let m = fixture()?
+    let corrupt = try { let _ = verified_segments(m, 0, b"xbcd")?; false } catch { Error.HashMismatch => true, _ => ? }
+    let short = try { let _ = verified_segments(m, 1, b"e")?; false } catch { Error.WrongLength => true, _ => ? }
+    let absent = try { let _ = verified_segments(m, 2, b"")?; false } catch { Error.NoSuchPiece => true, _ => ? }
+    assert corrupt && short && absent
+}

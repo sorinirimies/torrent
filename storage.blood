@@ -1,0 +1,48 @@
+namespace torrent.storage
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidLayout, NoSuchPiece, WrongLength, HashMismatch }
+
+@derive(Copy, Eq, Show)
+pub struct Segment {
+    pub file_index: u64,
+    pub file_offset: u64,
+    pub piece_offset: u64,
+    pub length: u64,
+}
+
+/// Verify a v1 piece and return disjoint write spans in file order. File indices
+/// refer to `meta.files`. No path is opened and no data is written by this API.
+/// The caller must apply the spans to the same bytes and confine its file I/O.
+pub fn verified_segments(meta: torrent.metainfo.Metainfo, index: u64, data: [u8]) -> Vec<Segment> fails { Error } {
+    let size = meta.piece_length
+    let total = meta.total_length
+    if size == 0 || meta.pieces.len() % 20 != 0 { fail .InvalidLayout }
+    let count = total / size + (if total % size == 0 { 0u64 } else { 1u64 })
+    if count != meta.pieces.len() / 20 { fail .InvalidLayout }
+    if index >= count { fail .NoSuchPiece }
+    let start = index * size
+    let length = if total - start < size { total - start } else { size }
+    if data.len() != length { fail .WrongLength }
+    let end = start + length
+    let out = Vec.new<Segment>()
+    let offset: u64 = 0
+    for i in 0..meta.files.len() {
+        let file_size = meta.files[i].length
+        if meta.files[i].offset != offset || file_size > total - offset { fail .InvalidLayout }
+        let file_end = offset + file_size
+        let lo = if offset > start { offset } else { start }
+        let hi = if file_end < end { file_end } else { end }
+        if lo < hi {
+            out.push(Segment { file_index: i, file_offset: lo - offset, piece_offset: lo - start, length: hi - lo })
+        }
+        offset = file_end
+    }
+    if offset != total { fail .InvalidLayout }
+    let digest = std.crypto.sha1(data)
+    let hash_offset = index * 20
+    for i in 0..20 {
+        if digest[i] != meta.pieces[hash_offset + i] { fail .HashMismatch }
+    }
+    out
+}
