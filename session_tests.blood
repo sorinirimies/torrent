@@ -1,0 +1,31 @@
+namespace torrent.session
+
+@target(os: "linux")
+@timeout(ms: 3000)
+test "direct fetch verifies payload and emits interested and request" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let listener = std.sys.Net.listen(local, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port }
+        let client = torrent.transport.connect(addr, 1000)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        let expected = std.crypto.sha1(b"abc")
+        let block = Vec.new<u8>()
+        block.push_bytes(b"abc")
+        // Queue a scripted response; check the actual requests on the other end.
+        torrent.peer_stream.send_message(server, .KeepAlive, 32, 1000)?
+        torrent.peer_stream.send_message(server, .Unchoke, 32, 1000)?
+        torrent.peer_stream.send_message(server, .Piece { index: 5, begin: 0, block: move block }, 32, 1000)?
+        let bytes = fetch_piece(client, 5, 3, expected, 32, 3, 1000)?
+        assert bytes == b"abc"
+        assert match torrent.peer_stream.receive_message(server, 32, 1000)? { .Interested => true, _ => false }
+        assert match torrent.peer_stream.receive_message(server, 32, 1000)? {
+            .Request(req) => req.index == 5 && req.begin == 0 && req.length == 3,
+            _ => false,
+        }
+    }
+}

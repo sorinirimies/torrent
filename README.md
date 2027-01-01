@@ -8,6 +8,7 @@ Native BitTorrent protocol building blocks for the [Blood language](https://gith
 | `torrent.metainfo` | BEP 3 single- and multi-file metainfo, exact raw `info` SHA-1, piece and path checks |
 | `torrent.peer_wire` | Incremental BEP 3 handshakes, keepalives, and message IDs 0–8 |
 | `torrent.peer_stream`, `torrent.transport` | TCP framing, swarm handshake validation, bounded reads and writes |
+| `torrent.session` | Fetch and verify one v1 piece from a directly connected peer after handshake; no persistent session state |
 | `torrent.tracker` | HTTP announce query and compact response codecs; BEP 15 UDP codecs; IPv4 and IPv6 peers |
 | `torrent.magnet` | Magnet URI parsing for v1 and v2 topics, names, and tracker URLs |
 | `torrent.piece` | Single-piece block scheduling, reassembly, and SHA-1 verification |

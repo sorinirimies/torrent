@@ -1,0 +1,60 @@
+namespace torrent.session
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidPiece, Choked, UnexpectedBlock, HashMismatch, MessageBudget }
+
+/// Fetch one v1 piece from a directly connected peer after handshake. Sends
+/// Interested and waits for Unchoke. Requests one 16 KiB block at a time.
+/// The message budget counts all inbound frames, including keepalives. A choke
+/// after requesting a block aborts this attempt. Discard the stream on failure.
+pub fn fetch_piece(fd: std.os.Fd, index: u32, length: u64, expected: [u8; 20], max_body: u32, max_messages: u32, timeout_ms: u64) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    let p = match torrent.piece.new(length, expected) {
+        .None => fail Error.InvalidPiece,
+        .Some(piece) => move piece,
+    }
+    torrent.peer_stream.send_message(fd, .Interested, max_body, timeout_ms)?
+    let remaining = max_messages
+    let unchoked = false
+    while !unchoked {
+        if remaining == 0 { fail .MessageBudget }
+        remaining = remaining - 1
+        match torrent.peer_stream.receive_message(fd, max_body, timeout_ms)? {
+            .Unchoke => { unchoked = true },
+            .Piece { .. } => fail Error.UnexpectedBlock,
+            _ => {},
+        }
+    }
+    while p.received_blocks() < p.block_count() {
+        let req = match p.next_request() {
+            .None => fail Error.InvalidPiece,
+            .Some(request) => request,
+        }
+        if remaining == 0 { fail .MessageBudget }
+        let begin = req.offset.to_u32()
+        torrent.peer_stream.send_message(fd, .Request(torrent.peer_wire.BlockRequest { index, begin, length: req.length.to_u32() }), max_body, timeout_ms)?
+        let received = false
+        while !received {
+            if remaining == 0 { fail .MessageBudget }
+            remaining = remaining - 1
+            match torrent.peer_stream.receive_message(fd, max_body, timeout_ms)? {
+                .Choke => fail Error.Choked,
+                .Piece { index: got_index, begin: got_begin, block } => {
+                    if got_index != index || got_begin != begin || p.submit(req.offset, block) != .Accepted { fail .UnexpectedBlock }
+                    received = true
+                },
+                _ => {},
+            }
+        }
+    }
+    match p.verify() {
+        .HashMismatch => fail Error.HashMismatch,
+        .Incomplete => fail Error.InvalidPiece,
+        .Verified => match p.verified_copy() {
+            .None => fail Error.InvalidPiece,
+            .Some(bytes) => move bytes,
+        },
+    }
+}
