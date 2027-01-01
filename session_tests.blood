@@ -2,6 +2,35 @@ namespace torrent.session
 
 @target(os: "linux")
 @timeout(ms: 3000)
+test "seed sends bitfield and only the requested verified range" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let listener = std.sys.Net.listen(local, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port }
+        let client = torrent.transport.connect(addr, 1000)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        let expected = std.crypto.sha1(b"abcd")
+        let corrupt = try { let _ = serve_piece(server, 8, 9, b"xbcd", expected, 32, 3, 1000)?; false } catch { Error.HashMismatch => true, _ => ? }
+        assert corrupt
+        torrent.peer_stream.send_message(client, .Interested, 32, 1000)?
+        torrent.peer_stream.send_message(client, .Request(torrent.peer_wire.BlockRequest { index: 8, begin: 1, length: 2 }), 32, 1000)?
+        torrent.peer_stream.send_message(client, .NotInterested, 32, 1000)?
+        assert serve_piece(server, 8, 9, b"abcd", expected, 32, 3, 1000)? == 2
+        assert match torrent.peer_stream.receive_message(client, 32, 1000)? { .Bitfield { bits } => bits == b"\x00\x80", _ => false }
+        assert match torrent.peer_stream.receive_message(client, 32, 1000)? { .Unchoke => true, _ => false }
+        assert match torrent.peer_stream.receive_message(client, 32, 1000)? {
+            .Piece { index, begin, block } => index == 8 && begin == 1 && block == b"bc",
+            _ => false,
+        }
+    }
+}
+
+@target(os: "linux")
+@timeout(ms: 3000)
 test "direct fetch verifies payload and emits interested and request" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }

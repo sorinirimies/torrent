@@ -1,7 +1,51 @@
 namespace torrent.session
 
 @derive(Copy, Eq, Show)
-pub enum Error { InvalidPiece, Choked, UnexpectedBlock, HashMismatch, MessageBudget }
+pub enum Error { InvalidPiece, Choked, UnexpectedBlock, HashMismatch, MessageBudget, InvalidRequest, NotInterested }
+
+/// Advertise one verified piece and serve requests until NotInterested or the
+/// inbound message budget is exhausted. The caller owns a handshaken stream.
+/// Supply `piece_count` from the same metainfo as `expected`; this function
+/// announces no other pieces. On failure the caller must discard the stream.
+pub fn serve_piece(fd: std.os.Fd, index: u32, piece_count: u32, data: [u8], expected: [u8; 20], max_body: u32, max_messages: u32, timeout_ms: u64) -> u64
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    if index >= piece_count || data.len() == 0 || data.len() > torrent.piece.MAX_PIECE_BYTES { fail .InvalidPiece }
+    let field_len = (piece_count.to_u64() + 7) / 8
+    if field_len + 1 > max_body.to_u64() || field_len + 5 > torrent.transport.MAX_IO_BYTES { fail .InvalidPiece }
+    if std.crypto.sha1(data) != expected { fail .HashMismatch }
+    let bits = Vec.new<u8>()
+    for i in 0..field_len {
+        bits.push(if i == index.to_u64() / 8 { (128u32 >> (index % 8)).to_u8() } else { 0u8 })
+    }
+    torrent.peer_stream.send_message(fd, .Bitfield { bits: move bits }, max_body, timeout_ms)?
+    let sent: u64 = 0
+    let interested = false
+    for _ in 0..max_messages.to_u64() {
+        match torrent.peer_stream.receive_message(fd, max_body, timeout_ms)? {
+            .Interested => {
+                if !interested {
+                    torrent.peer_stream.send_message(fd, .Unchoke, max_body, timeout_ms)?
+                    interested = true
+                }
+            },
+            .NotInterested => return sent,
+            .Request(req) => {
+                if !interested { fail .NotInterested }
+                let begin = req.begin.to_u64()
+                let length = req.length.to_u64()
+                if req.index != index || begin >= data.len() || length == 0 || length > torrent.piece.BLOCK_BYTES || length > data.len() - begin { fail .InvalidRequest }
+                let block = Vec.new<u8>()
+                block.push_bytes(data[begin..begin + length])
+                torrent.peer_stream.send_message(fd, .Piece { index, begin: req.begin, block: move block }, max_body, timeout_ms)?
+                sent = sent + length
+            },
+            _ => {},
+        }
+    }
+    fail .MessageBudget
+}
 
 /// Fetch one v1 piece from a directly connected peer after handshake. Sends
 /// Interested and waits for Unchoke. Requests one 16 KiB block at a time.
