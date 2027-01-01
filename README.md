@@ -16,6 +16,14 @@ Not yet implemented: tracker network clients, a swarm session or multi-piece sch
 
 TCP callers provide Blood's `Net` and `Tasks` services and must discard sockets after failed framed I/O. Timeout behavior depends on concurrent task execution and is not a hard deadline under task-pool exhaustion. Metainfo path screening does not replace filesystem containment or target-specific collision checks. SHA-1 is used for v1 protocol compatibility, not authentication. Independent client interoperability has not been verified.
 
+## Install
+
+```sh
+blood pkg add https://github.com/sorinirimies/torrent --branch=main --caps=Net,Scheduler
+```
+
+The capability grant is required to type-check the transport module when installed as a dependency.
+
 ## Verify
 
 Blood 0.0.29 on Linux x86-64. Blood is pre-alpha; compiler and standard library APIs may change.
