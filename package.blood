@@ -1,4 +1,5 @@
+/// Native BitTorrent protocol library in Blood (in development).
 Package {
-    name: "swarmline"
+    name: "torrent"
     version: "0.1.0"
 }

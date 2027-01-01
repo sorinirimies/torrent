@@ -1,4 +1,4 @@
-# Swarmline
+# Torrent
 
 A native BitTorrent protocol library in [Blood](https://github.com/anomalyco/blood).
 
