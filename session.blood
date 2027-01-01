@@ -1,7 +1,36 @@
 namespace torrent.session
 
 @derive(Copy, Eq, Show)
-pub enum Error { InvalidPiece, Choked, UnexpectedBlock, HashMismatch, MessageBudget, InvalidRequest, NotInterested }
+pub enum Error { InvalidPiece, Choked, UnexpectedBlock, HashMismatch, MessageBudget, InvalidRequest, NotInterested, PayloadLimit, InvalidMetainfo }
+
+/// Download a bounded v1 torrent into memory over one handshaken peer stream.
+/// The peer must have all pieces and remain unchoked. Output is the torrent's
+/// concatenated payload in metainfo file order. Caller owns the socket.
+pub fn fetch_all(fd: std.os.Fd, meta: torrent.metainfo.Metainfo, max_payload: u64, max_body: u32, max_messages: u32, timeout_ms: u64) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    let size = meta.piece_length
+    let total = meta.total_length
+    if total > max_payload || total > 67108864 { fail .PayloadLimit }
+    if size == 0 || size > torrent.piece.MAX_PIECE_BYTES { fail .InvalidMetainfo }
+    let count = total / size + (if total % size == 0 { 0u64 } else { 1u64 })
+    if meta.pieces.len() != count * 20 { fail .InvalidMetainfo }
+    let out = Vec.new<u8>()
+    if count == 0 { return out }
+    let remaining = max_messages
+    wait_unchoke(fd, max_body, mut remaining, timeout_ms)?
+    for index in 0..count {
+        let start = index * size
+        let length = if total - start < size { total - start } else { size }
+        let digest = [0u8; 20]
+        for j in 0..20 { digest[j] = meta.pieces[index * 20 + j] }
+        let bytes = fetch_unchoked(fd, index.to_u32(), length, digest, max_body, mut remaining, timeout_ms)?
+        out.push_bytes(bytes)
+    }
+    torrent.peer_stream.send_message(fd, .NotInterested, max_body, timeout_ms)?
+    out
+}
 
 /// Advertise one verified piece and serve requests until NotInterested or the
 /// inbound message budget is exhausted. The caller owns a handshaken stream.
@@ -55,12 +84,18 @@ pub fn fetch_piece(fd: std.os.Fd, index: u32, length: u64, expected: [u8; 20], m
     needs { std.sys.Net, std.tasks.Tasks }
     fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
 {
-    let p = match torrent.piece.new(length, expected) {
-        .None => fail Error.InvalidPiece,
-        .Some(piece) => move piece,
-    }
-    torrent.peer_stream.send_message(fd, .Interested, max_body, timeout_ms)?
+    if length == 0 || length > torrent.piece.MAX_PIECE_BYTES { fail .InvalidPiece }
     let remaining = max_messages
+    wait_unchoke(fd, max_body, mut remaining, timeout_ms)?
+    fetch_unchoked(fd, index, length, expected, max_body, mut remaining, timeout_ms)?
+}
+
+priv fn wait_unchoke(fd: std.os.Fd, max_body: u32, mut remaining: u32, timeout_ms: u64)
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    if remaining == 0 { fail .MessageBudget }
+    torrent.peer_stream.send_message(fd, .Interested, max_body, timeout_ms)?
     let unchoked = false
     while !unchoked {
         if remaining == 0 { fail .MessageBudget }
@@ -70,6 +105,16 @@ pub fn fetch_piece(fd: std.os.Fd, index: u32, length: u64, expected: [u8; 20], m
             .Piece { .. } => fail Error.UnexpectedBlock,
             _ => {},
         }
+    }
+}
+
+priv fn fetch_unchoked(fd: std.os.Fd, index: u32, length: u64, expected: [u8; 20], max_body: u32, mut remaining: u32, timeout_ms: u64) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    let p = match torrent.piece.new(length, expected) {
+        .None => fail Error.InvalidPiece,
+        .Some(piece) => move piece,
     }
     while p.received_blocks() < p.block_count() {
         let req = match p.next_request() {

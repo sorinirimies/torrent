@@ -2,6 +2,40 @@ namespace torrent.session
 
 @target(os: "linux")
 @timeout(ms: 3000)
+test "whole v1 download uses one unchoke for two pieces" {
+    let meta = torrent.metainfo.parse(b"d4:infod6:lengthi6e4:name1:x12:piece lengthi4e6:pieces40:\x81\xfe\x8b\xfe\x87\x57\x6c\x3e\xcb\x22\x42\x6f\x8e\x57\x84\x73\x82\x91\x7a\xcf\xf8\x22\x05\x14\x71\x95\x7b\x7b\xbe\xbb\x8a\xb0\x88\xfe\x9b\xd6\xd1\x4f\x42\x61ee", .{})?
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let listener = std.sys.Net.listen(local, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: std.sys.Net.local_port(listener)? }
+        let client = torrent.transport.connect(addr, 1000)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        let first = Vec.new<u8>()
+        first.push_bytes(b"abcd")
+        let last = Vec.new<u8>()
+        last.push_bytes(b"ef")
+        torrent.peer_stream.send_message(server, .Unchoke, 32, 1000)?
+        torrent.peer_stream.send_message(server, .Piece { index: 0, begin: 0, block: move first }, 32, 1000)?
+        torrent.peer_stream.send_message(server, .Piece { index: 1, begin: 0, block: move last }, 32, 1000)?
+        let limited = try { let _ = fetch_all(client, meta, 5, 32, 3, 1000)?; false } catch { Error.PayloadLimit => true, _ => ? }
+        assert limited
+        assert fetch_all(client, meta, 6, 32, 3, 1000)? == b"abcdef"
+        assert match torrent.peer_stream.receive_message(server, 32, 1000)? { .Interested => true, _ => false }
+        for index in 0..2 {
+            assert match torrent.peer_stream.receive_message(server, 32, 1000)? {
+                .Request(req) => req.index.to_u64() == index && req.begin == 0 && req.length == (if index == 0 { 4u32 } else { 2u32 }),
+                _ => false,
+            }
+        }
+        assert match torrent.peer_stream.receive_message(server, 32, 1000)? { .NotInterested => true, _ => false }
+    }
+}
+
+@target(os: "linux")
+@timeout(ms: 3000)
 test "seed sends bitfield and only the requested verified range" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let local = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }

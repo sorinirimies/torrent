@@ -8,13 +8,13 @@ Native BitTorrent protocol building blocks for the [Blood language](https://gith
 | `torrent.metainfo` | BEP 3 single- and multi-file metainfo, exact raw `info` SHA-1, piece and path checks |
 | `torrent.peer_wire` | Incremental BEP 3 handshakes, keepalives, and message IDs 0–8 |
 | `torrent.peer_stream`, `torrent.transport` | TCP framing, swarm handshake validation, bounded reads and writes |
-| `torrent.session` | Fetch or serve one verified v1 piece over a directly connected, handshaken peer stream; no persistent session state |
+| `torrent.session` | Fetch or serve one verified v1 piece, or download a v1 torrent (up to 64 MiB) into memory from one directly connected, handshaken peer |
 | `torrent.tracker` | HTTP announce query and compact response codecs; BEP 15 UDP codecs; IPv4 and IPv6 peers |
 | `torrent.magnet` | Magnet URI parsing for v1 and v2 topics, names, and tracker URLs |
 | `torrent.piece` | Single-piece block scheduling, reassembly, and SHA-1 verification |
 | `torrent.storage` | Verify a v1 piece and map it to byte ranges across files; caller owns filesystem I/O |
 
-Not yet implemented: tracker network clients, a swarm session or multi-piece scheduler, safe filesystem storage, end-to-end downloading and seeding, DHT, peer exchange, metadata exchange, or v2/hybrid transfers. Parsing v2 magnet topics does not imply v2 protocol support. HTTP tracker decoding currently requires canonical bencode and compact peers.
+Not yet implemented: tracker network clients, a swarm session or multi-piece scheduler, safe filesystem storage, whole-torrent seeding and independent-client interoperability verification, DHT, peer exchange, metadata exchange, or v2/hybrid transfers. Parsing v2 magnet topics does not imply v2 protocol support. HTTP tracker decoding currently requires canonical bencode and compact peers.
 
 TCP callers provide Blood's `Net` and `Tasks` services and must discard sockets after failed framed I/O. Timeout behavior depends on concurrent task execution and is not a hard deadline under task-pool exhaustion. Metainfo path screening does not replace filesystem containment or target-specific collision checks. SHA-1 is used for v1 protocol compatibility, not authentication. Independent client interoperability has not been verified.
 
