@@ -10,17 +10,55 @@ pub fn fetch_all(fd: std.os.Fd, meta: torrent.metainfo.Metainfo, max_payload: u6
     needs { std.sys.Net, std.tasks.Tasks }
     fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
 {
+    let out = Vec.new<u8>()
+    fetch_remaining(fd, meta, mut out, max_payload, max_body, max_messages, timeout_ms)?
+    out
+}
+
+/// Download state bound to immutable metainfo. Only verified complete pieces
+/// are retained, and bytes are returned only after the whole payload verifies.
+pub struct Restartable {
+    priv meta: torrent.metainfo.Metainfo,
+    priv out: Vec<u8>,
+}
+
+pub fn restartable(move meta: torrent.metainfo.Metainfo) -> Restartable {
+    Restartable { meta: move meta, out: Vec.new<u8>() }
+}
+
+pub fn Restartable.receive(mut state: Restartable, fd: std.os.Fd, max_payload: u64, max_body: u32, max_messages: u32, timeout_ms: u64)
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    fetch_remaining(fd, state.meta, mut state.out, max_payload, max_body, max_messages, timeout_ms)?
+}
+
+pub fn Restartable.info_hash(state: Restartable) -> [u8] from { state } { state.meta.info_hash }
+
+pub fn Restartable.finish(move state: Restartable) -> Vec<u8> fails { Error } {
+    let Restartable { meta, out } = move state
+    if out.len() != meta.total_length { fail .InvalidPiece }
+    move out
+}
+
+// A failed attempt leaves the verified prefix intact for the next handshake.
+priv fn fetch_remaining(fd: std.os.Fd, meta: torrent.metainfo.Metainfo, mut out: Vec<u8>, max_payload: u64, max_body: u32, max_messages: u32, timeout_ms: u64)
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
     let size = meta.piece_length
     let total = meta.total_length
     if total > max_payload || total > 67108864 { fail .PayloadLimit }
     if size == 0 || size > torrent.piece.MAX_PIECE_BYTES { fail .InvalidMetainfo }
     let count = total / size + (if total % size == 0 { 0u64 } else { 1u64 })
     if meta.pieces.len() != count * 20 { fail .InvalidMetainfo }
-    let out = Vec.new<u8>()
-    if count == 0 { return out }
+    if out.len() > total { fail .InvalidMetainfo }
+    if out.len() == total { return }
+    if out.len() % size != 0 { fail .InvalidMetainfo }
+    let first = out.len() / size
     let remaining = max_messages
     wait_unchoke(fd, max_body, mut remaining, timeout_ms)?
-    for index in 0..count {
+    for index in first..count {
         let start = index * size
         let length = if total - start < size { total - start } else { size }
         let digest = [0u8; 20]
@@ -29,7 +67,6 @@ pub fn fetch_all(fd: std.os.Fd, meta: torrent.metainfo.Metainfo, max_payload: u6
         out.push_bytes(bytes)
     }
     torrent.peer_stream.send_message(fd, .NotInterested, max_body, timeout_ms)?
-    out
 }
 
 /// Advertise one verified piece and serve requests until NotInterested or the

@@ -14,8 +14,9 @@ test "compact tracker endpoints preserve network byte order" {
 
 @target(os: "linux")
 @timeout(ms: 6000)
-test "download skips a wrong swarm then retrieves the verified payload" {
-    let meta = torrent.metainfo.parse(b"d4:infod6:lengthi3e4:name1:x12:piece lengthi4e6:pieces20:\xa9\x99\x3e\x36\x47\x06\x81\x6a\xba\x3e\x25\x71\x78\x50\xc2\x6c\x9c\xd0\xd8\x9dee", .{})?
+test "download retains the first verified piece across peer changes" {
+    let fixture = b"d4:infod6:lengthi6e4:name1:x12:piece lengthi4e6:pieces40:\x81\xfe\x8b\xfe\x87\x57\x6c\x3e\xcb\x22\x42\x6f\x8e\x57\x84\x73\x82\x91\x7a\xcf\xf8\x22\x05\x14\x71\x95\x7b\x7b\xbe\xbb\x8a\xb0\x88\xfe\x9b\xd6\xd1\x4f\x42\x61ee"
+    let meta = torrent.metainfo.parse(fixture, .{})?
     provide { std.sys.Net.Live, std.tasks.PoolTasks } {
         let ip = std.sys.Ipv4Addr { addr: 0x7f000001 }
         let bad = std.sys.Net.listen(.V4 { ip, port: 0 }, .{})?
@@ -31,14 +32,22 @@ test "download skips a wrong swarm then retrieves the verified payload" {
                 let wrong = std.sys.Net.accept(bad)?
                 defer std.sys.Net.close_quiet(move wrong)
                 let _ = torrent.peer_stream.receive_handshake(wrong, meta.info_hash, 1000)?
-                reply(wrong, b"different swarm hash")?
+                reply(wrong, meta.info_hash)?
+                let prefix = std.crypto.sha1(b"abcd")
+                let first = try { let _ = torrent.session.serve_piece(wrong, 0, 2, b"abcd", prefix, 64, 8, 1000)?; false } catch { torrent.session.Error.InvalidRequest => true, _ => ? }
+                assert first
+                std.sys.Net.shutdown_write(wrong)?
                 let right = std.sys.Net.accept(good)?
                 defer std.sys.Net.close_quiet(move right)
                 let _ = torrent.peer_stream.receive_handshake(right, meta.info_hash, 1000)?
                 reply(right, meta.info_hash)?
-                assert torrent.session.serve_all(right, meta, b"abc", 64, 8, 1000)? == 3
+                let suffix = std.crypto.sha1(b"ef")
+                assert torrent.session.serve_piece(right, 1, 2, b"ef", suffix, 64, 8, 1000)? == 2
             },
-            { assert from_endpoints(meta, id, addresses, .{ max_frame: 64, timeout_ms: 1000 })? == b"abc" }
+            {
+                let downloaded_meta = torrent.metainfo.parse(fixture, .{})?
+                assert from_endpoints(move downloaded_meta, id, addresses, .{ max_frame: 64, timeout_ms: 1000 })? == b"abcdef"
+            }
         }
     }
 }

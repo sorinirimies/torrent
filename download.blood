@@ -31,11 +31,11 @@ pub fn endpoint(peer: torrent.tracker.Peer) -> Option<std.sys.SocketAddr> {
     .Some(.V6 { ip: std.sys.Ipv6Addr { hi, lo }, port: peer.port })
 }
 
-/// Try approved endpoints in order, starting the transfer from scratch after a
-/// peer failure. This is bounded failover, not a concurrent swarm scheduler.
+/// Try approved endpoints in order, retaining the hash-verified piece prefix
+/// after a peer failure. This is bounded failover, not concurrent scheduling.
 /// The caller must filter untrusted tracker addresses before calling. The last
 /// attempted peer's error is propagated if no peer succeeds.
-pub fn from_endpoints(meta: torrent.metainfo.Metainfo, peer_id: [u8; 20], approved: [std.sys.SocketAddr], opts: Options) -> Vec<u8>
+pub fn from_endpoints(move meta: torrent.metainfo.Metainfo, peer_id: [u8; 20], approved: [std.sys.SocketAddr], opts: Options) -> Vec<u8>
     needs { std.sys.Net, std.tasks.Tasks }
     fails { Error, torrent.session.Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
 {
@@ -43,19 +43,21 @@ pub fn from_endpoints(meta: torrent.metainfo.Metainfo, peer_id: [u8; 20], approv
     if meta.total_length > opts.max_payload || meta.total_length > 67108864 { fail torrent.session.Error.PayloadLimit }
     let count = if approved.len() < opts.max_peers { approved.len() } else { opts.max_peers }
     if count == 0 { fail .NoUsablePeers }
+    let state = torrent.session.restartable(move meta)
     for i in 0..count - 1 {
-        let result: Option<Vec<u8>> = try { Option.Some(attempt(meta, peer_id, approved[i], opts)?) } catch {
+        let complete = try { attempt(mut state, peer_id, approved[i], opts)?; true } catch {
             std.sys.IoError { .. } | std.tasks.Timeout | torrent.peer_stream.Error.WrongSwarm | torrent.peer_stream.Error.IncompleteFrame 
             | torrent.peer_wire.WireError.InvalidHandshake | torrent.peer_wire.WireError.InvalidHandshakeField | torrent.peer_wire.WireError.FrameTooLarge | torrent.peer_wire.WireError.InvalidMessageLength | torrent.peer_wire.WireError.UnknownMessage { .. }
-            | torrent.transport.BadRequest.UnexpectedEof | torrent.session.Error.Choked | torrent.session.Error.HashMismatch | torrent.session.Error.UnexpectedBlock | torrent.session.Error.MessageBudget => .None,
+            | torrent.transport.BadRequest.UnexpectedEof | torrent.session.Error.Choked | torrent.session.Error.HashMismatch | torrent.session.Error.UnexpectedBlock | torrent.session.Error.MessageBudget => false,
             _ => ?,
         }
-        match move result { .Some(bytes) => return move bytes, .None => {} }
+        if complete { return state.finish()? }
     }
-    attempt(meta, peer_id, approved[count - 1], opts)?
+    attempt(mut state, peer_id, approved[count - 1], opts)?
+    state.finish()?
 }
 
-priv fn attempt(meta: torrent.metainfo.Metainfo, peer_id: [u8; 20], addr: std.sys.SocketAddr, opts: Options) -> Vec<u8>
+priv fn attempt(mut state: torrent.session.Restartable, peer_id: [u8; 20], addr: std.sys.SocketAddr, opts: Options)
     needs { std.sys.Net, std.tasks.Tasks }
     fails { torrent.session.Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
 {
@@ -64,10 +66,10 @@ priv fn attempt(meta: torrent.metainfo.Metainfo, peer_id: [u8; 20], addr: std.sy
     let reserved = Vec.new<u8>()
     reserved.push_bytes(b"\0\0\0\0\0\0\0\0")
     let hash = Vec.new<u8>()
-    hash.push_bytes(meta.info_hash)
+    hash.push_bytes(state.info_hash())
     let id = Vec.new<u8>()
     id.push_bytes(peer_id)
     torrent.peer_stream.send_handshake(fd, torrent.peer_wire.Handshake { reserved: move reserved, info_hash: move hash, peer_id: move id }, opts.timeout_ms)?
-    let _ = torrent.peer_stream.receive_handshake(fd, meta.info_hash, opts.timeout_ms)?
-    torrent.session.fetch_all(fd, meta, opts.max_payload, opts.max_frame, opts.max_messages, opts.timeout_ms)?
+    let _ = torrent.peer_stream.receive_handshake(fd, state.info_hash(), opts.timeout_ms)?
+    state.receive(fd, opts.max_payload, opts.max_frame, opts.max_messages, opts.timeout_ms)?
 }

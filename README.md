@@ -10,7 +10,7 @@ Native BitTorrent protocol building blocks for the [Blood language](https://gith
 | `torrent.peer_stream`, `torrent.transport` | TCP framing, swarm handshake validation, bounded reads and writes |
 | `torrent.session` | Fetch or serve one verified v1 piece, or download and seed an in-memory v1 torrent (up to 64 MiB) over one directly connected, handshaken peer stream |
 | `torrent.tracker` | HTTP announce query and compact response codecs; live BEP 15 UDP connect and announce against a resolved endpoint; IPv4 and IPv6 peer decoding |
-| `torrent.download` | Convert compact tracker peers to socket addresses and download through a bounded list of caller-approved peers, with sequential failover |
+| `torrent.download` | Convert compact tracker peers to socket addresses and download through a bounded list of caller-approved peers, with sequential failover that retains the verified piece prefix across connections |
 | `torrent.magnet` | Magnet URI parsing for v1 and v2 topics, names, and tracker URLs |
 | `torrent.piece` | Single-piece block scheduling, reassembly, and SHA-1 verification |
 | `torrent.storage` | Verify a v1 piece and map it to byte ranges across files; caller owns filesystem I/O |
