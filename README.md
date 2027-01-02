@@ -1,5 +1,7 @@
 # Torrent
 
+Two independent native implementations: **`torrent-blood`** at the repository root, and [**`torrent-rs`**](rust/README.md) under `rust/`. The Rust crate currently supports only the v1 handshake. The feature table below describes the Blood implementation; Rust feature parity has not been established. See the [shared API and Jellyfin integration roadmap](ROADMAP.md).
+
 Native BitTorrent protocol building blocks for the [Blood language](https://github.com/anomalyco/blood). This is a library in development, not a complete BitTorrent client.
 
 | Namespace | Implemented |
@@ -22,8 +24,10 @@ TCP callers provide Blood's `Net` and `Tasks` services and must discard sockets 
 ## Install
 
 ```sh
-blood pkg add https://github.com/sorinirimies/torrent --branch=main --caps=Net,Scheduler
+blood pkg add https://github.com/sorinirimies/torrent --branch=main --name=torrent_blood --caps=Net,Scheduler
 ```
+
+Blood 0.0.29 restricts fetched dependency names to lowercase letters, digits, and underscores, so the manifest and dependency identifier use `torrent_blood`. Public source namespaces remain `torrent.*`. The install command targets the public branch and will resolve the renamed package after this change is published.
 
 The capability grant is required to type-check the transport module when installed as a dependency.
 
