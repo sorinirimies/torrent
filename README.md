@@ -2,7 +2,9 @@
 
 Two independent native implementations: **`torrent-blood`** at the repository root, and [**`torrent-rs`**](rust/README.md) under `rust/`. The Rust crate currently supports only the v1 handshake. The feature table below describes the Blood implementation; Rust feature parity has not been established. See the [shared API and Jellyfin integration roadmap](ROADMAP.md).
 
-Native BitTorrent protocol building blocks for the [Blood language](https://github.com/anomalyco/blood). This is a library in development, not a complete BitTorrent client.
+Both libraries target the same protocol and media-read contracts. Neither depends on the other at runtime. Both are in development; neither is a production Jellyfin streaming backend.
+
+## Blood capability matrix
 
 | Namespace | Implemented |
 | --- | --- |
@@ -33,12 +35,13 @@ The capability grant is required to type-check the transport module when install
 
 ## Verify
 
-Blood 0.0.29 on Linux x86-64. Blood is pre-alpha; compiler and standard library APIs may change.
+From the repository root, using Nushell and Just:
 
 ```sh
-blood check
-blood lint
-blood test
-blood test --release
-blood test --guard
+just check-rust   # Rust only: formatting, Clippy, tests, docs
+just check-blood  # Blood only: check, lint, dev/release/guard tests
+just check-all    # Both independent gates
+just parity       # Shared handshake fixture, native Blood on Linux
 ```
+
+Blood is pre-alpha; compiler and standard library APIs may change. See the [project skill](skills/torrent/SKILL.md) for parity and release rules.

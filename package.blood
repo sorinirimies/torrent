@@ -3,4 +3,5 @@ Package {
     name: "torrent_blood"
     version: "0.1.0"
     caps: [.Net, .Scheduler]
+    test_caps: [.Fs]
 }

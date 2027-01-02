@@ -2,8 +2,7 @@
 
 use torrent_rs::handshake::{Decode, Handshake, WIRE_LEN, decode, encode};
 
-const WIRE: &[u8; WIRE_LEN] =
-    b"\x13BitTorrent protocol\0\0\0\0\0\x10\0\x01abcdefghijklmnopqrst-TR0001-123456789012";
+const WIRE: &[u8; WIRE_LEN] = include_bytes!("../../fixtures/bep3/v1/handshake.bin");
 const EXPECTED: Handshake = Handshake {
     reserved: [0, 0, 0, 0, 0, 16, 0, 1],
     info_hash: *b"abcdefghijklmnopqrst",

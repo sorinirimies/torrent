@@ -16,7 +16,7 @@ For each operation, define byte units, limits, state transitions, expected error
 
 | Milestone | Rust | Blood |
 | --- | --- | --- |
-| BEP 3 handshake | Exact-wire and incremental tests | Exact-wire and incremental tests |
+| BEP 3 handshake | Shared exact-wire and incremental fixture | Shared exact-wire and incremental fixture on Linux |
 | Bencode, v1 metainfo, peer frames, compact trackers | Not implemented | Implemented; native tests |
 | Direct v1 download and upload, UDP tracker announce | Not implemented | In-memory direct transfer and UDP tracker loopback tested |
 | Swarm scheduler, safe disk storage, durable resume | Not implemented | Sequential verified-prefix failover only; no filesystem adapter |
@@ -26,7 +26,7 @@ For each operation, define byte units, limits, state transitions, expected error
 
 ## Release gates for app integration
 
-1. Establish shared byte fixtures and compare error categories, limits, and handshake behavior; then build Rust metainfo and peer-wire parity.
+1. Extend the shared handshake fixture gate to malformed fixtures, peer frames, bencode, and metainfo. Build Rust frame and metainfo support against these contracts.
 2. Verify v1 download and seeding both ways against at least one independent client in an isolated local network. Include fragmented messages, peer loss, corrupt pieces, and tracker failures.
 3. Verify filesystem containment, existing-file behavior, durable resume, and arbitrary-offset reads across file and piece boundaries. Test seeking and read cancellation under load.
 4. Add discovery/extension coverage and verify v2/hybrid transfers against independent clients. Run parser fuzzing, portability and performance gates separately for both implementations.

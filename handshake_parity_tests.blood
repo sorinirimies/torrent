@@ -1,0 +1,19 @@
+namespace torrent.peer_wire
+
+// Run explicitly from the repository root. No filesystem grant is needed by
+// consumers: this test provider only reads a committed fixture.
+@target(os: "linux")
+test "BEP3 shared v1 handshake fixture" {
+    provide { std.sys.SystemFs } {
+        let bytes = std.sys.Fs.read("fixtures/bep3/v1/handshake.bin")?
+        assert bytes.len() == 68
+        for i in 0..68 { assert decode_handshake(bytes.view_of()[0..i]) is .NeedMore }
+        let .Ready { handshake, consumed } = decode_handshake(bytes) else { assert false; return }
+        assert consumed == 68
+        assert handshake.reserved == b"\0\0\0\0\0\x10\0\x01"
+        assert handshake.info_hash == b"abcdefghijklmnopqrst"
+        assert handshake.peer_id == b"-TR0001-123456789012"
+        let .Ready(encoded) = encode_handshake(handshake) else { assert false; return }
+        assert encoded == bytes
+    }
+}

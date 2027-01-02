@@ -6,4 +6,4 @@ Independent native Rust BitTorrent library. This first milestone implements the 
 cargo test --manifest-path rust/Cargo.toml --locked
 ```
 
-The Rust crate is currently unpublished. See the repository README for the separate `torrent-blood` implementation.
+From the repository root, `just check-rust` runs the Rust-only quality gate. `just parity` also runs the independent Blood implementation against the same committed handshake fixture. The crate is unpublished. See the [roadmap](../ROADMAP.md) for both implementations and the shared media-read contract.
