@@ -11,6 +11,10 @@ pub mod metainfo;
 /// BEP 3 peer-wire frames after the handshake.
 pub mod peer_wire;
 
+pub mod piece;
+
+pub mod storage;
+
 /// BEP 3 peer handshakes, kept separate from frame traffic.
 pub mod handshake {
     const PREFIX: &[u8] = b"\x13BitTorrent protocol";
@@ -72,3 +76,6 @@ pub mod handshake {
         out
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs;

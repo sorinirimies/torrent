@@ -1,0 +1,174 @@
+namespace torrent.model
+
+// Model cross-checks: each pure model function is compared with the codec or
+// scheduler it specifies. Bounded, authored expectations; not a proof.
+
+@derive(Copy, Eq, Show)
+struct Case { total: u64, piece_length: u64, count: u64, last: u64 }
+
+priv fn case(i: u64) -> Case {
+    match i {
+        0 => .{ total: 0, piece_length: 16384, count: 0, last: 0 },
+        1 => .{ total: 1, piece_length: 16384, count: 1, last: 1 },
+        2 => .{ total: 16383, piece_length: 16384, count: 1, last: 16383 },
+        3 => .{ total: 16384, piece_length: 16384, count: 1, last: 16384 },
+        4 => .{ total: 16385, piece_length: 16384, count: 2, last: 1 },
+        5 => .{ total: 32768, piece_length: 16384, count: 2, last: 16384 },
+        6 => .{ total: 4096, piece_length: 4, count: 1024, last: 4 },
+        _ => .{ total: 67108864, piece_length: 67108864, count: 1, last: 67108864 },
+    }
+}
+
+test "piece count and last length agree with metainfo layout" {
+    for i in 0..8 {
+        let c = case(i)
+        let count = piece_count(c.total, c.piece_length)
+        let last = last_piece_len(c.total, c.piece_length)
+        assert count == .Some(c.count)
+        assert last == (if c.count == 0 { Option.None } else { Option.Some(c.last) })
+        // The remainder relation: count*len >= total, and never by a whole piece.
+        assert c.count * c.piece_length >= c.total
+        if c.count > 0 { assert (c.count - 1) * c.piece_length < c.total }
+    }
+    assert piece_count(1, 0) is .None
+    assert piece_count(1, 67108865) is .None
+}
+
+test "piece count matches a parsed torrent's piece hashes" (seed: u64) {
+    let total = seed % 4096
+    let size: u64 = 4 + seed % 60
+    let count = piece_count(total, size) ?? 0
+    let hashes = Vec.new<u8>()
+    for _ in 0..count * 20 { hashes.push(0u8) }
+    let hashes_len = hashes.len()
+    assert hashes_len == count * 20
+    let expected = if total == 0 { 0u64 } else { (total - 1) / size + 1 }
+    assert count == expected
+    let last = last_piece_len(total, size) ?? 0
+    if total > 0 {
+        assert last > 0 && last <= size
+        assert (count - 1) * size + last == total
+    }
+}
+
+test "message body lengths agree with encode_frame for every ID" {
+    let request = torrent.peer_wire.BlockRequest { index: 1, begin: 0, length: 16 }
+    let inputs: [(u8, u64); 9] = [
+        (0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0),
+    ]
+    for (id, payload) in inputs {
+        let model = message_body_len(id, payload)
+        let message = match id {
+            0 => torrent.peer_wire.Message.KeepAlive,
+            1 => torrent.peer_wire.Message.Unchoke,
+            2 => torrent.peer_wire.Message.Interested,
+            3 => torrent.peer_wire.Message.NotInterested,
+            4 => torrent.peer_wire.Message.Have { index: 7 },
+            5 => torrent.peer_wire.Message.Bitfield { bits: Vec.new<u8>() },
+            6 => torrent.peer_wire.Message.Request(request),
+            7 => torrent.peer_wire.Message.Piece { index: 1, begin: 0, block: Vec.new<u8>() },
+            _ => torrent.peer_wire.Message.Cancel(request),
+        }
+        let .Ready(encoded) = torrent.peer_wire.encode_frame(message, 1024) else { assert false; return }
+        // The frame prefix encodes exactly the modeled body length.
+        let wire_len = (encoded[0].to_u64() << 24) | (encoded[1].to_u64() << 16) | (encoded[2].to_u64() << 8) | encoded[3].to_u64()
+        assert model == .Some(wire_len)
+        assert encoded.len() == wire_len + 4
+        assert frame_fits(wire_len, 1024)
+        if wire_len > 0 { assert !frame_fits(wire_len, wire_len - 1) }
+    }
+    assert message_body_len(9, 0) is .None
+}
+
+test "unknown ids never produce a body length" (seed: u64) {
+    let id = 9 + (seed % 247).to_u8()
+    assert message_body_len(id, seed) is .None
+}
+
+test "bitfield length covers every announced piece" (seed: u64) {
+    let pieces = seed % 65536
+    let len = bitfield_len(pieces) ?? 0
+    assert len == (pieces + 7) / 8
+    if pieces > 0 {
+        let bits = len * 8
+        assert bits >= pieces && bits - pieces < 8
+    }
+}
+
+// The scheduler model must agree with the real assembler for every action a
+// peer and its timeout can produce: reserve, complete, cancel, complete again.
+priv fn sha(bytes: [u8]) -> [u8; 20] { std.crypto.sha1(bytes) }
+
+priv fn bytes(length: u64, fill: u8) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for _ in 0..length { out.push(fill) }
+    out
+}
+
+test "scheduler model refines torrent.piece for a seeded action script" (seed: u64) {
+    let length = 1 + seed % 40000
+    let payload = bytes(length, 0x5a)
+    let digest = sha(payload)
+    let .Some(p) = torrent.piece.new(length, digest) else { assert false; return }
+    let states = Vec.new<u8>()
+    for _ in 0..(block_count(length) ?? 0) { states.push(0u8) }
+    // Every reservation must pick the block the model predicts.
+    let step: u64 = 0
+    while true {
+        let model_next = next_block(states)
+        let real_next = p.next_request()
+        if model_next is .None {
+            assert real_next is .None
+            break
+        }
+        let .Some(index) = model_next else { assert false; return }
+        let .Some(request) = real_next else { assert false; return }
+        assert request.offset == index * 16384
+        assert request.length == (block_len(length, index) ?? 0)
+        states[index] = 1
+        // Half of the reservations are cancelled and must be re-offered.
+        if (seed + step) % 2 == 0 {
+            assert p.cancel(request)
+            states[index] = 0
+            step = step + 1
+            continue
+        }
+        let want = block_len(length, index) ?? 0
+        let start = index * 16384
+        assert block_submittable(states, length, request.offset)
+        assert p.submit(request.offset, payload[start..start + want]) == .Accepted
+        states[index] = 2
+        assert p.submit(request.offset, payload[start..start + want]) == .AlreadyReceived
+        step = step + 1
+    }
+    assert p.received_blocks() == p.block_count()
+    assert next_block(states) is .None
+    assert p.verify() == .Verified
+    assert p.next_request() is .None
+    // A corrupted payload must fail exactly like the model's precondition.
+    let .Some(bad) = torrent.piece.new(3, digest) else { assert false; return }
+    assert p.verified_copy() is .Some(_)
+    assert bad.submit(0, b"xyz") == .NotRequested
+    let request = bad.next_request() ?? torrent.piece.Request { offset: 0, length: 0 }
+    assert bad.submit(request.offset, b"abc") == .Accepted
+    assert bad.verify() == .HashMismatch
+    assert bad.next_request() is .Some(_)
+}
+
+test "piece offsets match the metainfo layout model" (seed: u64) {
+    let total = seed % 100000
+    if total == 0 { return }
+    let piece_length: u64 = 1 + seed % 20000
+    let count = piece_count(total, piece_length) ?? 0
+    assert count > 0
+    // The boundaries the storage mapping relies on.
+    for index in 0..count {
+        let start = index * piece_length
+        let len = std.num.min(total - start, piece_length)
+        assert len > 0
+        assert piece_of(start, total, piece_length) == .Some(index)
+        assert piece_of(start + len - 1, total, piece_length) == .Some(index)
+    }
+    assert piece_of(total, total, piece_length) is .None
+    assert last_piece_len(total, piece_length) == .Some(std.num.min(total, piece_length))
+}

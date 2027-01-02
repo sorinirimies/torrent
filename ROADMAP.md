@@ -24,11 +24,14 @@ For each operation, define byte units, limits, state transitions, expected error
 | Media byte ranges, seek priorities, cancellation | Not implemented | Not implemented |
 | HTTP(S) tracker transport, DHT, PEX, magnet metadata exchange | Not implemented | HTTP tracker codecs and magnet parsing only |
 | v2 and hybrid operations | Not implemented | v2 magnet topic parsing only |
-| Parser hardening | 4,096 deterministic cases; no coverage-guided fuzzing, audit/deny, or Kani gate | 4,096 native seeds and 4,096 VM fuzz candidates; full ASan suite on Linux; no formal model gate |
+| Verified piece assembly and file-range mapping | Implemented; native tests | Implemented; native tests |
+| Parser hardening | LibFuzzer targets executed 20,000 inputs each; 4,096 deterministic cases; Kani and Verus harnesses written but never run; audit/deny configs unexecuted | 4,096 native seeds, 4,096 VM fuzz candidates, full ASan suite, and a model-vs-codec cross-check on Linux |
+| Verification | Kani codec harnesses and Verus arithmetic model; require separate tools | Sampled scheduler and layout model checks against production code; no formal proof |
+| Specification models | Not started | `model.blood` + `model_proof_tests.blood`: piece scheduler, framing, piece layout cross-checked at 4,096 seeds. `pkg/verify` blocked (mirror unavailable) |
 
 ## Release gates for app integration
 
-1. Extend codec parity to compact tracker responses, announce messages, magnet URIs, and piece verification. Add shared boundary/error cases as each codec lands.
+1. Extend codec parity to compact tracker responses, announce messages, and magnet URIs. Add shared boundary/error cases as each codec lands.
 2. Verify v1 download and seeding both ways against at least one independent client in an isolated local network. Include fragmented messages, peer loss, corrupt pieces, and tracker failures.
 3. Verify filesystem containment, existing-file behavior, durable resume, and arbitrary-offset reads across file and piece boundaries. Test seeking and read cancellation under load.
 4. Add discovery/extension coverage and verify v2/hybrid transfers against independent clients. Run parser fuzzing, portability and performance gates separately for both implementations.

@@ -1,2 +1,5 @@
 /target/
 /.codegraph/
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/

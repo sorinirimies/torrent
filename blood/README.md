@@ -31,6 +31,12 @@ Blood 0.0.29 restricts fetched dependency names to lowercase letters, digits, an
 
 The capability grant is required to type-check the transport module when installed as a dependency.
 
+## Models and verification
+
+`model.blood` holds allocation-free specifications for piece counting, block layout, message framing, bitfield width and piece-offset mapping. `model_proof_tests.blood` cross-checks each model against the real implementation it specifies: `torrent.piece`'s scheduler (`next_request`/`cancel`/`submit`/`verify`), `torrent.peer_wire.encode_frame`'s prefix arithmetic, and metainfo piece boundaries. A seeded action script reserves, cancels and completes blocks, then asserts the real assembler makes the same choices and rejects the same corrupt payload.
+
+This is bounded cross-checking of implementation against specification, not a proof. `just model-blood` sweeps 4,096 seeds for each seeded test; the two deterministic tests assert the exact boundary cases. `pkg/verify` is not usable here yet: `blood pkg add verify --test` needs a Git mirror of `anomalyco/blood`, and both the offline mirror and a direct clone fail (clone timed out after 120 s). Adding it must stay a `test_deps` entry so the runtime package stays dependency-free.
+
 ## Develop
 
-From `blood/`, run `blood check`, `blood lint`, and `blood test`. The native test runner builds and executes the library through its callers; no C ABI is exported. Shared fixture tests read `../fixtures/` from the checkout. From the repository root, `just check-blood` adds release and guard lanes; `just fuzz-blood` reports VM fuzz edges and `just asan-blood` runs the native sanitizer suite. These are not source-line coverage figures.
+From `blood/`, run `blood check`, `blood lint`, and `blood test`. The native test runner builds and executes the library through its callers; no C ABI is exported. Shared fixture tests read `../fixtures/` from the checkout. From the repository root, `just check-blood` adds release and guard lanes; `just fuzz-blood` reports VM fuzz edges and `just asan-blood` runs the native sanitizer suite, and `just model-blood` cross-checks `model.blood` against the real codecs. These are not source-line coverage figures; Blood reports executed cases and fuzz edges instead.

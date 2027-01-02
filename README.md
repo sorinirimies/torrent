@@ -22,6 +22,11 @@ just coverage-rust # Rust line, region, and function coverage using LLVM tools
 just parity       # Shared protocol fixtures, native Blood on Linux
 just fuzz-blood   # Native seed sweep and replayable VM parser fuzzing
 just asan-blood   # Full native Blood ASan suite on Linux
+just model-blood  # Sampled native scheduler and layout model checks
+just fuzz-rust    # LibFuzzer targets under rust/fuzz (direct binaries, or cargo-fuzz)
+just kani-rust    # Bounded Kani proofs
+just verus-rust   # Verus piece-layout specification
+just audit-rust   # cargo-audit and cargo-deny for the library and fuzz locks
 ```
 
 Blood is pre-alpha; compiler and standard library APIs may change. See the [project skill](.agents/skills/torrent/SKILL.md) for parity and release rules.
