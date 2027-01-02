@@ -1,0 +1,34 @@
+namespace torrent.tracker
+
+@target(os: "linux")
+@timeout(ms: 5000)
+test "BEP 15 UDP announce exchanges real datagrams" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks } {
+        let fd = std.sys.Net.socket(.V4, .Datagram)?
+        defer std.sys.Net.close_quiet(move fd)
+        let ip = std.sys.Ipv4Addr { addr: 0x7f000001 }
+        std.sys.Net.bind(fd, .V4 { ip, port: 0 })?
+        let endpoint = std.sys.SocketAddr.V4 { ip, port: std.sys.Net.local_port(fd)? }
+        let _ = all {
+            with_timeout(std.time.millis(2000)) {
+                let buf = std.bytes.Bytes.with_capacity(128)
+                let incoming = std.sys.Net.recv_from(fd, mut buf, 128)?
+                let request = buf.into_vec()
+                assert request == b"\x00\x00\x04\x17\x27\x10\x19\x80\x00\x00\x00\x00\x11\x22\x33\x44"
+                assert std.sys.Net.send_to(fd, incoming.addr, b"\x00\x00\x00\x00\x11\x22\x33\x44\x01\x02\x03\x04\x05\x06\x07\x08")? == 16
+                let buf2 = std.bytes.Bytes.with_capacity(128)
+                let incoming2 = std.sys.Net.recv_from(fd, mut buf2, 128)?
+                let request2 = buf2.into_vec()
+                assert incoming.addr == incoming2.addr
+                assert request2.len() == 98
+                assert request2[0..16] == b"\x01\x02\x03\x04\x05\x06\x07\x08\x00\x00\x00\x01\x55\x66\x77\x88"
+                assert std.sys.Net.send_to(fd, incoming2.addr, b"\x00\x00\x00\x01\x55\x66\x77\x88\x00\x00\x00\x3c\x00\x00\x00\x02\x00\x00\x00\x01\x7f\x00\x00\x01\x1a\xe1")? == 26
+            },
+            {
+                let response = udp_announce(endpoint, 0x11223344, 0x55667788, sample(), 4, 2000)?
+                assert response.interval == 60 && response.leechers == 2 && response.seeders == 1
+                assert response.peers.len() == 1 && response.peers[0].port == 6881
+            }
+        }
+    }
+}

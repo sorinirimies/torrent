@@ -1,0 +1,55 @@
+namespace torrent.tracker
+
+@derive(Copy, Eq, Show)
+pub enum UdpError { InvalidOptions, ShortSend, DatagramLimit, UnexpectedSource }
+
+/// Perform BEP 15 connect and announce against a resolved endpoint. Supply two
+/// distinct, unpredictable transaction IDs. Uses a fresh UDP socket per call.
+/// The timeout applies to each exchange, with the same Tasks provider caveats
+/// as TCP transport. Retrying and reannounce scheduling belong to the caller.
+pub fn udp_announce(addr: std.sys.SocketAddr, connect_id: u32, announce_id: u32, a: Announce, max_peers: u64, timeout_ms: u64) -> AnnounceResponse
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { UdpError, TrackerError, std.sys.IoError, std.tasks.Timeout }
+{
+    if connect_id == announce_id || timeout_ms == 0 || timeout_ms > 3600000 || max_peers > 4096 { fail .InvalidOptions }
+    let family: std.sys.IpFamily = match addr { .V4 { .. } => .V4, .V6 { .. } => .V6 }
+    let peer_family: AddressFamily = match family { .V4 => .IPv4, .V6 => .IPv6 }
+    // Validate before doing any I/O.
+    let initial: Vec<u8> = match udp_announce_request(0, announce_id, a) {
+        .Ok(bytes) => move bytes,
+        .Err(err) => fail err,
+    }
+    let fd = std.sys.Net.socket(family, .Datagram)?
+    defer std.sys.Net.close_quiet(move fd)
+    let reply = udp_exchange(fd, addr, udp_connect_request(connect_id), timeout_ms)?
+    let connection = match udp_connect_response(reply, connect_id) {
+        .Ok(id) => id,
+        .Err(err) => fail err,
+    }
+    let request = Vec.new<u8>()
+    for i in 0..8 {
+        request.push((connection >> ((7 - i).to_u32() * 8)).to_u8())
+    }
+    request.push_bytes(initial[8..initial.len()])
+    let response = udp_exchange(fd, addr, request, timeout_ms)?
+    match udp_announce_response(response, announce_id, peer_family, max_peers) {
+        .Ok(value) => move value,
+        .Err(err) => fail err,
+    }
+}
+
+priv fn udp_exchange(fd: std.os.Fd, addr: std.sys.SocketAddr, request: [u8], timeout_ms: u64) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { UdpError, std.sys.IoError, std.tasks.Timeout }
+{
+    with_timeout(std.time.millis(timeout_ms.to_i64())) {
+        if std.sys.Net.send_to(fd, addr, request)? != request.len() { fail UdpError.ShortSend }
+        // One byte above the maximum possible UDP payload detects truncation
+        // even on platforms whose recv_from reports only the copied length.
+        let data = std.bytes.Bytes.with_capacity(65508)
+        let info = std.sys.Net.recv_from(fd, mut data, 65508)?
+        if info.addr != addr { fail UdpError.UnexpectedSource }
+        if info.len > 65507 || data.len() != info.len { fail UdpError.DatagramLimit }
+        data.into_vec()
+    }
+}
