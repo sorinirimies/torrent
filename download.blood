@@ -1,0 +1,73 @@
+namespace torrent.download
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidOptions, NoUsablePeers }
+
+@derive(Copy)
+pub struct Options {
+    max_payload: u64 = 67108864,
+    max_frame: u32 = 65536,
+    max_messages: u32 = 16384,
+    timeout_ms: u64 = 3000,
+    max_peers: u64 = 16,
+}
+
+/// Convert a compact peer to a socket address without DNS. A zero port and
+/// invalid address length are rejected; caller controls endpoint policy.
+pub fn endpoint(peer: torrent.tracker.Peer) -> Option<std.sys.SocketAddr> {
+    if peer.port == 0 { return .None }
+    let a = peer.address
+    if a.len() == 4 {
+        let ip = (a[0].to_u32() << 24) | (a[1].to_u32() << 16) | (a[2].to_u32() << 8) | a[3].to_u32()
+        return .Some(.V4 { ip: std.sys.Ipv4Addr { addr: ip }, port: peer.port })
+    }
+    if a.len() != 16 { return .None }
+    let hi: u64 = 0
+    let lo: u64 = 0
+    for i in 0..8 {
+        hi = (hi << 8) | a[i].to_u64()
+        lo = (lo << 8) | a[8 + i].to_u64()
+    }
+    .Some(.V6 { ip: std.sys.Ipv6Addr { hi, lo }, port: peer.port })
+}
+
+/// Try approved endpoints in order, starting the transfer from scratch after a
+/// peer failure. This is bounded failover, not a concurrent swarm scheduler.
+/// The caller must filter untrusted tracker addresses before calling. The last
+/// attempted peer's error is propagated if no peer succeeds.
+pub fn from_endpoints(meta: torrent.metainfo.Metainfo, peer_id: [u8; 20], approved: [std.sys.SocketAddr], opts: Options) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.session.Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    if opts.max_peers == 0 || opts.max_peers > 128 || opts.timeout_ms == 0 || opts.timeout_ms > 3600000 || opts.max_messages == 0 || opts.max_frame < 13 || meta.info_hash.len() != 20 { fail .InvalidOptions }
+    if meta.total_length > opts.max_payload || meta.total_length > 67108864 { fail torrent.session.Error.PayloadLimit }
+    let count = if approved.len() < opts.max_peers { approved.len() } else { opts.max_peers }
+    if count == 0 { fail .NoUsablePeers }
+    for i in 0..count - 1 {
+        let result: Option<Vec<u8>> = try { Option.Some(attempt(meta, peer_id, approved[i], opts)?) } catch {
+            std.sys.IoError { .. } | std.tasks.Timeout | torrent.peer_stream.Error.WrongSwarm | torrent.peer_stream.Error.IncompleteFrame 
+            | torrent.peer_wire.WireError.InvalidHandshake | torrent.peer_wire.WireError.InvalidHandshakeField | torrent.peer_wire.WireError.FrameTooLarge | torrent.peer_wire.WireError.InvalidMessageLength | torrent.peer_wire.WireError.UnknownMessage { .. }
+            | torrent.transport.BadRequest.UnexpectedEof | torrent.session.Error.Choked | torrent.session.Error.HashMismatch | torrent.session.Error.UnexpectedBlock | torrent.session.Error.MessageBudget => .None,
+            _ => ?,
+        }
+        match move result { .Some(bytes) => return move bytes, .None => {} }
+    }
+    attempt(meta, peer_id, approved[count - 1], opts)?
+}
+
+priv fn attempt(meta: torrent.metainfo.Metainfo, peer_id: [u8; 20], addr: std.sys.SocketAddr, opts: Options) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { torrent.session.Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    let fd = torrent.transport.connect(addr, opts.timeout_ms)?
+    defer std.sys.Net.close_quiet(move fd)
+    let reserved = Vec.new<u8>()
+    reserved.push_bytes(b"\0\0\0\0\0\0\0\0")
+    let hash = Vec.new<u8>()
+    hash.push_bytes(meta.info_hash)
+    let id = Vec.new<u8>()
+    id.push_bytes(peer_id)
+    torrent.peer_stream.send_handshake(fd, torrent.peer_wire.Handshake { reserved: move reserved, info_hash: move hash, peer_id: move id }, opts.timeout_ms)?
+    let _ = torrent.peer_stream.receive_handshake(fd, meta.info_hash, opts.timeout_ms)?
+    torrent.session.fetch_all(fd, meta, opts.max_payload, opts.max_frame, opts.max_messages, opts.timeout_ms)?
+}

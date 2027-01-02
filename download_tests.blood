@@ -1,0 +1,57 @@
+namespace torrent.download
+
+test "compact tracker endpoints preserve network byte order" {
+    let v4 = Vec.new<u8>()
+    v4.push_bytes(b"\x7f\x00\x00\x01")
+    let a = endpoint(torrent.tracker.Peer { address: move v4, port: 6881 })
+    assert a == .Some(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 6881 })
+    let v6 = Vec.new<u8>()
+    v6.push_bytes(b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01")
+    let b = endpoint(torrent.tracker.Peer { address: move v6, port: 443 })
+    assert b == .Some(std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr { hi: 0x20010db800000000, lo: 1 }, port: 443 })
+    assert endpoint(torrent.tracker.Peer { address: Vec.new<u8>(), port: 6881 }) is .None
+}
+
+@target(os: "linux")
+@timeout(ms: 6000)
+test "download skips a wrong swarm then retrieves the verified payload" {
+    let meta = torrent.metainfo.parse(b"d4:infod6:lengthi3e4:name1:x12:piece lengthi4e6:pieces20:\xa9\x99\x3e\x36\x47\x06\x81\x6a\xba\x3e\x25\x71\x78\x50\xc2\x6c\x9c\xd0\xd8\x9dee", .{})?
+    provide { std.sys.Net.Live, std.tasks.PoolTasks } {
+        let ip = std.sys.Ipv4Addr { addr: 0x7f000001 }
+        let bad = std.sys.Net.listen(.V4 { ip, port: 0 }, .{})?
+        defer std.sys.Net.close_quiet(move bad)
+        let good = std.sys.Net.listen(.V4 { ip, port: 0 }, .{})?
+        defer std.sys.Net.close_quiet(move good)
+        let bad_port = std.sys.Net.local_port(bad)?
+        let good_port = std.sys.Net.local_port(good)?
+        let addresses: [std.sys.SocketAddr; 2] = [.V4 { ip, port: bad_port }, .V4 { ip, port: good_port }]
+        let id = [7u8; 20]
+        let _ = all {
+            with_timeout(std.time.millis(3500)) {
+                let wrong = std.sys.Net.accept(bad)?
+                defer std.sys.Net.close_quiet(move wrong)
+                let _ = torrent.peer_stream.receive_handshake(wrong, meta.info_hash, 1000)?
+                reply(wrong, b"different swarm hash")?
+                let right = std.sys.Net.accept(good)?
+                defer std.sys.Net.close_quiet(move right)
+                let _ = torrent.peer_stream.receive_handshake(right, meta.info_hash, 1000)?
+                reply(right, meta.info_hash)?
+                assert torrent.session.serve_all(right, meta, b"abc", 64, 8, 1000)? == 3
+            },
+            { assert from_endpoints(meta, id, addresses, .{ max_frame: 64, timeout_ms: 1000 })? == b"abc" }
+        }
+    }
+}
+
+priv fn reply(fd: std.os.Fd, info_hash: [u8])
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    let reserved = Vec.new<u8>()
+    reserved.push_bytes(b"\0\0\0\0\0\0\0\0")
+    let hash = Vec.new<u8>()
+    hash.push_bytes(info_hash)
+    let id = Vec.new<u8>()
+    id.push_bytes(b"-BL0001-123456789012")
+    torrent.peer_stream.send_handshake(fd, torrent.peer_wire.Handshake { reserved: move reserved, info_hash: move hash, peer_id: move id }, 1000)?
+}
