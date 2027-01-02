@@ -1,0 +1,19 @@
+namespace torrent.peer_wire
+
+@target(os: "linux")
+test "BEP3 shared v1 frame fixtures" {
+    provide { std.sys.SystemFs } {
+        let stream = std.sys.Fs.read("fixtures/bep3/v1/frames/stream.bin")?
+        let unknown = std.sys.Fs.read("fixtures/bep3/v1/frames/unknown.bin")?
+        assert stream.len() == 25
+        assert decode_frame(stream, 12) is .Ready { message: .KeepAlive, consumed: 4 }
+        assert decode_frame(stream.view_of()[4..25], 12) is .Ready { message: .Unchoke, consumed: 5 }
+        let .Ready { message, consumed } = decode_frame(stream.view_of()[9..25], 12) else { assert false; return }
+        assert consumed == 16
+        assert match message { .Piece { index, begin, block } => index == 2 && begin == 4 && block == b"abc", _ => false }
+        let .Ready(encoded) = encode_frame(message, 12) else { assert false; return }
+        assert encoded == stream.view_of()[9..25]
+        assert decode_frame(stream.view_of()[9..13], 11) is .Error(.FrameTooLarge)
+        assert decode_frame(unknown, 12) is .Error(.UnknownMessage { id: 255 })
+    }
+}

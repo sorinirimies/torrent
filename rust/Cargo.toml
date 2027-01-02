@@ -6,6 +6,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 
+[workspace.dependencies]
+sha1 = { version = "0.10.7", default-features = false }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
@@ -28,6 +31,9 @@ description = "Native Rust BitTorrent protocol library"
 repository = "https://github.com/sorinirimies/torrent"
 readme = "README.md"
 publish = false
+
+[dependencies]
+sha1.workspace = true
 
 [lints]
 workspace = true

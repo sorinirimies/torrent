@@ -17,9 +17,14 @@ def main [lane: string] {
             ^blood test --guard
         }
         parity => {
-            if $nu.os-info.name != 'linux' { error make {msg: 'Native handshake parity is currently verified on Linux only'} }
-            ^cargo test --manifest-path rust/Cargo.toml --locked --test handshake
-            with-env {BLOOD_NO_VERDICT_CACHE: '1'} { ^blood test handshake_parity_tests.blood }
+            if $nu.os-info.name != 'linux' { error make {msg: 'Native fixture parity is currently verified on Linux only'} }
+            ^cargo test --manifest-path rust/Cargo.toml --locked --test handshake --test peer_wire --test bencode --test metainfo
+            with-env {BLOOD_NO_VERDICT_CACHE: '1'} {
+                for suite in [handshake_parity_tests.blood frame_parity_tests.blood bencode_parity_tests.blood metainfo_fixture_tests.blood] {
+                    ^blood test $suite
+                    if $env.LAST_EXIT_CODE != 0 { exit $env.LAST_EXIT_CODE }
+                }
+            }
         }
         _ => { error make {msg: 'Expected rust, blood, or parity'} }
     }

@@ -1,7 +1,17 @@
 //! Native Rust BitTorrent protocol primitives.
 #![no_std]
 
-/// BitTorrent v1 handshakes (BEP 3).
+extern crate alloc;
+
+/// Bounded canonical bencode, with raw byte spans back into the input.
+pub mod bencode;
+
+pub mod metainfo;
+
+/// BEP 3 peer-wire frames after the handshake.
+pub mod peer_wire;
+
+/// BEP 3 peer handshakes, kept separate from frame traffic.
 pub mod handshake {
     const PREFIX: &[u8] = b"\x13BitTorrent protocol";
 

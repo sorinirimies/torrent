@@ -1,0 +1,80 @@
+namespace torrent.bencode
+
+// Shared bencode contract. Expectations are authored from BEP 3 and the fixture
+// bytes, matching rust/tests/bencode.rs. Run from the repository root.
+@target(os: "linux")
+test "valid fixture yields the expected preorder arena" {
+    provide { std.sys.SystemFs } {
+        let input = std.sys.Fs.read("fixtures/bep3/v1/bencode/valid.bencode")?
+        assert input.len() == 37
+        let doc = parse(input, .{})?
+        assert doc.nodes.len() == 11
+        let kinds = [Kind.Dictionary, Kind.Bytes, Kind.Integer, Kind.Bytes, Kind.List, Kind.Integer, Kind.Bytes, Kind.List, Kind.Bytes, Kind.Bytes, Kind.Bytes]
+        for i in 0..11 { assert doc.nodes[i].kind == kinds[i] }
+        let root = doc.nodes[0]
+        assert root.start == 0 && root.end == 37 && root.payload_start == 1 && root.payload_end == 36 && root.next == 11
+        assert doc.nodes[2].integer == -12
+        assert doc.nodes[5].integer == 0
+        assert input[doc.nodes[6].payload_start..doc.nodes[6].payload_end] == b"xyz"
+        assert doc.nodes[8].payload_end == doc.nodes[8].payload_start
+        assert doc.nodes[9].payload_end == doc.nodes[9].payload_start + 1
+        assert input[doc.nodes[10].payload_start..doc.nodes[10].payload_end] == b"\xff\x00\x01\x7f\x80"
+    }
+}
+
+@target(os: "linux")
+test "valid fixture container encoders reproduce the input" {
+    provide { std.sys.SystemFs } {
+        let input = std.sys.Fs.read("fixtures/bep3/v1/bencode/valid.bencode")?
+        let doc = parse(input, .{})?
+        let entries = input[doc.nodes[0].payload_start..doc.nodes[0].payload_end]
+        assert encode_dictionary(entries, .{})? == input
+        let inner = doc.nodes[7]
+        assert encode_list(input[inner.payload_start..inner.payload_end], .{})? == b"l0:e"
+        let encoded = Vec.new<u8>()
+        encode_integer(mut encoded, -12)
+        encode_bytes(mut encoded, b"xyz")
+        assert encoded == b"i-12e3:xyz"
+    }
+}
+
+@target(os: "linux")
+test "invalid fixtures report the expected error category" {
+    provide { std.sys.SystemFs } {
+        let names = Vec.new<str>()
+        names.push("noncanonical-lead-zero.bencode")
+        names.push("noncanonical-neg-zero.bencode")
+        names.push("noncanonical-key-order.bencode")
+        names.push("overflow.bencode")
+        names.push("trailing.bencode")
+        names.push("truncated-string.bencode")
+        let wanted = Vec.new<Error>()
+        wanted.push(Error.NonCanonical { at: 1 })
+        wanted.push(Error.NonCanonical { at: 2 })
+        wanted.push(Error.NonCanonical { at: 6 })
+        wanted.push(Error.Overflow { at: 19 })
+        wanted.push(Error.Trailing { at: 3 })
+        wanted.push(Error.Invalid { at: 2 })
+        for i in 0..names.len() {
+            let input = std.sys.Fs.read(std.path.join("fixtures/bep3/v1/bencode/", names[i]))?
+            let error = try { let _ = parse(input, .{})?; Error.Invalid { at: 0 } } catch { err => err }
+            assert error == wanted[i]
+        }
+    }
+}
+
+@target(os: "linux")
+test "limits apply before any allocation" {
+    provide { std.sys.SystemFs } {
+        let input = std.sys.Fs.read("fixtures/bep3/v1/bencode/valid.bencode")?
+        let no_nodes = try { let _ = parse(input, .{ max_nodes: 0 })?; false } catch { Error.Limit { .. } => true, _ => ? }
+        let short = try { let _ = parse(input, .{ max_string: 3 })?; false } catch { Error.Limit { at } => at == 29, _ => ? }
+        let tiny = try { let _ = parse(input, .{ max_bytes: 1 })?; false } catch { Error.Limit { at } => at == 0, _ => ? }
+        let deep = try { let _ = parse(b"llleee", .{ max_depth: 2 })?; false } catch { Error.Limit { at } => at == 2, _ => ? }
+        let trailing = try { let _ = parse(b"leX", .{})?; false } catch { Error.Trailing { at } => at == 2, _ => ? }
+        let missing = try { let _ = parse(b"d1:ae", .{})?; false } catch { Error.Invalid { at } => at == 4, _ => ? }
+        let empty = try { let _ = parse(b"", .{})?; false } catch { Error.Invalid { at } => at == 0, _ => ? }
+        assert no_nodes && short && tiny && deep && trailing && missing && empty
+        let _ = parse(b"llleee", .{ max_depth: 3 })?
+    }
+}

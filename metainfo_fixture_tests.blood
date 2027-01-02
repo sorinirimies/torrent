@@ -1,0 +1,65 @@
+namespace torrent.metainfo
+
+// Shared BEP 3 fixtures: the same committed bytes the Rust `torrent-rs`
+// implementation parses in `rust/tests/metainfo.rs`.
+
+priv fn fixture(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(path)?
+}
+
+priv fn rejected(input: [u8]) -> bool fails { torrent.bencode.Error } {
+    try { let _ = parse(input, .{})?; false } catch {
+        Error.Missing { .. } | Error.Type { .. } | Error.Invalid { .. } | Error.UnsafePath { .. } | Error.Limit { .. } | Error.Conflict { .. } => true,
+        _ => ?,
+    }
+}
+
+@target(os: "linux")
+test "shared single file fixture matches Rust" {
+    provide { std.sys.SystemFs } {
+        let input = fixture("fixtures/bep3/v1/metainfo/single.torrent")?
+        let m = parse(input, .{})?
+        assert m.name == "x"
+        assert m.announce is .Some(_)
+        assert m.total_length == 5
+        assert m.piece_length == 4
+        assert m.pieces.len() == 40
+        assert !m.multi_file
+        assert m.files.len() == 1
+        assert m.files[0].path[0] == "x"
+        assert m.files[0].length == 5
+        assert m.files[0].offset == 0
+        assert m.info_hash == b"\xc7\xeb\x41\x84\x1a\x5d\x61\x6e\x36\x69\xea\x89\x60\x7e\xe5\x5a\xb1\xf5\xd7\xae"
+    }
+}
+
+@target(os: "linux")
+test "shared multi file fixture matches Rust" {
+    provide { std.sys.SystemFs } {
+        let input = fixture("fixtures/bep3/v1/metainfo/multi.torrent")?
+        let m = parse(input, .{})?
+        assert m.multi_file
+        assert m.announce is .None
+        assert m.total_length == 3
+        assert m.files.len() == 2
+        assert m.files[0].path[0] == "a"
+        assert m.files[0].offset == 0
+        assert m.files[1].offset == 2
+        assert m.files[1].path[0] == "dir"
+        assert m.files[1].path[1] == "b"
+    }
+}
+
+@target(os: "linux")
+test "shared rejected fixtures report the same offsets as Rust" {
+    provide { std.sys.SystemFs } {
+        let unsafe_path = fixture("fixtures/bep3/v1/metainfo/unsafe-path.torrent")?
+        assert rejected(unsafe_path)?
+        let unsafe_error = try { let _ = parse(unsafe_path, .{})?; assert false; return } catch { Error.UnsafePath { at } => at, _ => ? }
+        assert unsafe_error == 35
+        let conflict = fixture("fixtures/bep3/v1/metainfo/conflict.torrent")?
+        assert rejected(conflict)?
+        let conflict_error = try { let _ = parse(conflict, .{})?; assert false; return } catch { Error.Conflict { at } => at, _ => ? }
+        assert conflict_error == 40
+    }
+}
