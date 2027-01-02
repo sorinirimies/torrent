@@ -1,6 +1,6 @@
 /// Native BitTorrent protocol library in Blood (in development).
 Package {
-    name: "torrent_blood"
+    name: "torrent"
     version: "0.1.0"
     caps: [.Net, .Scheduler]
     test_caps: [.Fs]
