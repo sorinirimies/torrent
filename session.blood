@@ -41,12 +41,51 @@ pub fn serve_piece(fd: std.os.Fd, index: u32, piece_count: u32, data: [u8], expe
     fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
 {
     if index >= piece_count || data.len() == 0 || data.len() > torrent.piece.MAX_PIECE_BYTES { fail .InvalidPiece }
-    let field_len = (piece_count.to_u64() + 7) / 8
-    if field_len + 1 > max_body.to_u64() || field_len + 5 > torrent.transport.MAX_IO_BYTES { fail .InvalidPiece }
     if std.crypto.sha1(data) != expected { fail .HashMismatch }
+    serve_verified(fd, data, data.len(), index.to_u64(), 1, piece_count.to_u64(), max_body, max_messages, timeout_ms)?
+}
+
+/// Verify every piece before advertising a complete v1 torrent to one peer.
+/// The payload is in metainfo file order, with a hard limit of 64 MiB.
+/// Caller owns the handshaken stream and must discard it after any failure.
+pub fn serve_all(fd: std.os.Fd, meta: torrent.metainfo.Metainfo, data: [u8], max_body: u32, max_messages: u32, timeout_ms: u64) -> u64
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    let size = meta.piece_length
+    let total = meta.total_length
+    if total > 67108864 { fail .PayloadLimit }
+    if size == 0 || size > torrent.piece.MAX_PIECE_BYTES { fail .InvalidMetainfo }
+    let count = total / size + (if total % size == 0 { 0u64 } else { 1u64 })
+    if meta.pieces.len() != count * 20 { fail .InvalidMetainfo }
+    if data.len() != total { fail .InvalidPiece }
+    for index in 0..count {
+        let start = index * size
+        let end = if total - start < size { total } else { start + size }
+        let digest = std.crypto.sha1(data[start..end])
+        for j in 0..20 {
+            if digest[j] != meta.pieces[index * 20 + j] { fail .HashMismatch }
+        }
+    }
+    if count == 0 { return 0 }
+    serve_verified(fd, data, size, 0, count, count, max_body, max_messages, timeout_ms)?
+}
+
+priv fn serve_verified(fd: std.os.Fd, data: [u8], size: u64, first: u64, count: u64, piece_count: u64, max_body: u32, max_messages: u32, timeout_ms: u64) -> u64
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { Error, torrent.peer_stream.Error, torrent.peer_wire.WireError, torrent.transport.BadRequest, std.sys.IoError, std.tasks.Timeout }
+{
+    let field_len = (piece_count + 7) / 8
+    if field_len + 1 > max_body.to_u64() || field_len + 5 > torrent.transport.MAX_IO_BYTES { fail .InvalidPiece }
+    if max_messages == 0 { fail .MessageBudget }
     let bits = Vec.new<u8>()
     for i in 0..field_len {
-        bits.push(if i == index.to_u64() / 8 { (128u32 >> (index % 8)).to_u8() } else { 0u8 })
+        let byte: u32 = 0
+        for bit in 0..8 {
+            let index = i * 8 + bit
+            if index >= first && index - first < count { byte = byte | (128u32 >> bit.to_u32()) }
+        }
+        bits.push(byte.to_u8())
     }
     torrent.peer_stream.send_message(fd, .Bitfield { bits: move bits }, max_body, timeout_ms)?
     let sent: u64 = 0
@@ -64,10 +103,14 @@ pub fn serve_piece(fd: std.os.Fd, index: u32, piece_count: u32, data: [u8], expe
                 if !interested { fail .NotInterested }
                 let begin = req.begin.to_u64()
                 let length = req.length.to_u64()
-                if req.index != index || begin >= data.len() || length == 0 || length > torrent.piece.BLOCK_BYTES || length > data.len() - begin { fail .InvalidRequest }
+                let index = req.index.to_u64()
+                if index < first || index - first >= count { fail .InvalidRequest }
+                let start = (index - first) * size
+                let available = if data.len() - start < size { data.len() - start } else { size }
+                if begin >= available || length == 0 || length > torrent.piece.BLOCK_BYTES || length > available - begin { fail .InvalidRequest }
                 let block = Vec.new<u8>()
-                block.push_bytes(data[begin..begin + length])
-                torrent.peer_stream.send_message(fd, .Piece { index, begin: req.begin, block: move block }, max_body, timeout_ms)?
+                block.push_bytes(data[start + begin..start + begin + length])
+                torrent.peer_stream.send_message(fd, .Piece { index: req.index, begin: req.begin, block: move block }, max_body, timeout_ms)?
                 sent = sent + length
             },
             _ => {},
