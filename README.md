@@ -1,8 +1,8 @@
 # Torrent
 
-Two independent native implementations: **`torrent-blood`** at the repository root, and [**`torrent-rs`**](rust/README.md) under `rust/`. Both implement canonical bencode, v1 metainfo, and BEP 3 handshakes and peer frames. The table below describes the broader Blood implementation; networking and transfers are not yet at parity. See the [shared API and Jellyfin integration roadmap](ROADMAP.md).
+Two independent native implementations: **`torrent-blood`** at the repository root, and [**`torrent-rs`**](rust/README.md) under `rust/`. Both implement canonical bencode, v1 metainfo, and BEP 3 handshakes and peer frames. The table below describes the broader Blood implementation; networking and transfers are not yet at parity. See the [shared API and Humbra integration roadmap](ROADMAP.md).
 
-Both libraries target the same protocol and media-read contracts. Neither depends on the other at runtime. Both are in development; neither is a production Jellyfin streaming backend.
+Both libraries target the same protocol and media-read contracts. Neither depends on the other at runtime. Both are in development; neither is ready to back production streaming in Humbra.
 
 ## Blood capability matrix
 
@@ -42,6 +42,8 @@ just check-rust   # Rust only: formatting, Clippy, tests, docs
 just check-blood  # Blood only: check, lint, dev/release/guard tests
 just check-all    # Both independent gates
 just parity       # Shared protocol fixtures, native Blood on Linux
+just fuzz-blood   # Native seed sweep and replayable VM parser fuzzing
+just asan-blood   # Full native Blood ASan suite on Linux
 ```
 
 Blood is pre-alpha; compiler and standard library APIs may change. See the [project skill](skills/torrent/SKILL.md) for parity and release rules.

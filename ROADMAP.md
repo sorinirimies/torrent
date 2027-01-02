@@ -7,7 +7,7 @@
 - **Metadata:** parse metainfo and magnets, report supported torrent version, identities, file layout, and tracker tiers. Preserve exact info bytes for hashing.
 - **Session:** add, pause, resume, remove, and inspect a torrent; expose state changes, bounded progress updates, and typed failures. Accept caller policy for discovery, destinations, rates, peer limits, and shutdown.
 - **Storage:** read and write only verified pieces; expose per-file progress, durable resume, and an explicit distinction between missing, verified, and corrupt data. Never derive an unchecked destination from metainfo.
-- **Media reads:** open a selected file by index, request a byte range, and prioritize pieces covering it. Support seek/cancel, backpressure, and buffering. Never serve unverified bytes or report unavailable ranges as EOF. Keep the Jellyfin adapter outside both protocol libraries.
+- **Media reads:** open a selected file by index, request a byte range, and prioritize pieces covering it. Support seek/cancel, backpressure, and buffering. Never serve unverified bytes or report unavailable ranges as EOF. Humbra is the consuming media platform. Keep its application adapter outside both protocol libraries.
 - **Discovery:** common tracker, DHT, PEX and magnet policy; honor private torrent restrictions. Callers can disable or replace outbound networking.
 
 For each operation, define byte units, limits, state transitions, expected errors, and cancellation semantics before exposing it in both languages. Use shared versioned fixtures with independently authored expected values. Test each implementation's native results; passing a fixture through one library to the other does not count as parity.
@@ -24,6 +24,7 @@ For each operation, define byte units, limits, state transitions, expected error
 | Media byte ranges, seek priorities, cancellation | Not implemented | Not implemented |
 | HTTP(S) tracker transport, DHT, PEX, magnet metadata exchange | Not implemented | HTTP tracker codecs and magnet parsing only |
 | v2 and hybrid operations | Not implemented | v2 magnet topic parsing only |
+| Parser hardening | 4,096 deterministic cases; no coverage-guided fuzzing, audit/deny, or Kani gate | 4,096 native seeds and 4,096 VM fuzz candidates; full ASan suite on Linux; no formal model gate |
 
 ## Release gates for app integration
 

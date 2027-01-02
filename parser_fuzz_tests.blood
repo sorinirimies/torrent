@@ -1,0 +1,51 @@
+namespace torrent.parser_fuzz
+
+// Same bounded corpus algorithm as rust/tests/parser_properties.rs.
+priv fn sample(seed: u64) -> Vec<u8> {
+    let state = seed.to_u32()
+    let out = Vec.new<u8>()
+    for _ in 0..(seed % 97) {
+        state = state ^ (state << 13)
+        state = state ^ (state >> 17)
+        state = state ^ (state << 5)
+        out.push((state & 255).to_u8())
+    }
+    out
+}
+
+test "seeded parsers preserve bounds and frame bytes" (seed: u64) {
+    let data = sample(seed)
+    assert_parser_properties(data)
+}
+
+test "tape fuzz exercises bounded parser input" (_seed: u64, mut t: std.Tape) {
+    let data = Vec.new<u8>()
+    for _ in 0..t.pick(97) { data.push(t.pick(256).to_u8()) }
+    assert_parser_properties(data)
+}
+
+priv fn assert_parser_properties(data: [u8]) needs { std.test.Asserts } {
+    let limits = torrent.bencode.Limits { max_bytes: 96, max_nodes: 32, max_depth: 8, max_string: 48 }
+    let parsed: Result<torrent.bencode.Document, torrent.bencode.Error> = try torrent.bencode.parse(data, limits)
+    if parsed is .Ok(doc) {
+        assert doc.nodes.len() > 0 && doc.nodes.len() <= 32
+        assert doc.nodes[0].end == data.len()
+        for i in 0..doc.nodes.len() {
+            let node = doc.nodes[i]
+            assert node.start <= node.payload_start && node.payload_start <= node.payload_end
+            assert node.payload_end <= node.end && node.end <= data.len()
+            assert node.next > i && node.next <= doc.nodes.len()
+        }
+    }
+    // Supply a plausible prefix so generated cases reach message validation.
+    let frame = Vec.new<u8>()
+    frame.push_bytes(b"\0\0\0")
+    frame.push(data.len().to_u8())
+    frame.push_bytes(data)
+    let result = torrent.peer_wire.decode_frame(frame, 96)
+    if result is .Ready { message, consumed } {
+        assert consumed == frame.len()
+        let .Ready(encoded) = torrent.peer_wire.encode_frame(message, 96) else { assert false; return }
+        assert encoded == frame
+    }
+}

@@ -26,6 +26,16 @@ def main [lane: string] {
                 }
             }
         }
-        _ => { error make {msg: 'Expected rust, blood, or parity'} }
+        blood-fuzz => {
+            with-env {BLOOD_NO_VERDICT_CACHE: '1'} {
+                ^blood test parser_fuzz_tests.blood -k 'seeded parsers' --engine native --seeds 4096
+                ^blood test parser_fuzz_tests.blood -k 'tape fuzz' --engine vm --fuzz 4096
+            }
+        }
+        blood-asan => {
+            if $nu.os-info.name != 'linux' { error make {msg: 'Blood ASan is currently verified on Linux only'} }
+            with-env {BLOOD_NO_VERDICT_CACHE: '1'} { ^blood test --asan }
+        }
+        _ => { error make {msg: 'Expected rust, blood, parity, blood-fuzz, or blood-asan'} }
     }
 }
