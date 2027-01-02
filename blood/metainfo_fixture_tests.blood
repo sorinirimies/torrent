@@ -17,7 +17,7 @@ priv fn rejected(input: [u8]) -> bool fails { torrent.bencode.Error } {
 @target(os: "linux")
 test "shared single file fixture matches Rust" {
     provide { std.sys.SystemFs } {
-        let input = fixture("fixtures/bep3/v1/metainfo/single.torrent")?
+        let input = fixture("../fixtures/bep3/v1/metainfo/single.torrent")?
         let m = parse(input, .{})?
         assert m.name == "x"
         assert m.announce is .Some(_)
@@ -36,7 +36,7 @@ test "shared single file fixture matches Rust" {
 @target(os: "linux")
 test "shared multi file fixture matches Rust" {
     provide { std.sys.SystemFs } {
-        let input = fixture("fixtures/bep3/v1/metainfo/multi.torrent")?
+        let input = fixture("../fixtures/bep3/v1/metainfo/multi.torrent")?
         let m = parse(input, .{})?
         assert m.multi_file
         assert m.announce is .None
@@ -53,11 +53,11 @@ test "shared multi file fixture matches Rust" {
 @target(os: "linux")
 test "shared rejected fixtures report the same offsets as Rust" {
     provide { std.sys.SystemFs } {
-        let unsafe_path = fixture("fixtures/bep3/v1/metainfo/unsafe-path.torrent")?
+        let unsafe_path = fixture("../fixtures/bep3/v1/metainfo/unsafe-path.torrent")?
         assert rejected(unsafe_path)?
         let unsafe_error = try { let _ = parse(unsafe_path, .{})?; assert false; return } catch { Error.UnsafePath { at } => at, _ => ? }
         assert unsafe_error == 35
-        let conflict = fixture("fixtures/bep3/v1/metainfo/conflict.torrent")?
+        let conflict = fixture("../fixtures/bep3/v1/metainfo/conflict.torrent")?
         assert rejected(conflict)?
         let conflict_error = try { let _ = parse(conflict, .{})?; assert false; return } catch { Error.Conflict { at } => at, _ => ? }
         assert conflict_error == 40

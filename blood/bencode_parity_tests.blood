@@ -5,7 +5,7 @@ namespace torrent.bencode
 @target(os: "linux")
 test "valid fixture yields the expected preorder arena" {
     provide { std.sys.SystemFs } {
-        let input = std.sys.Fs.read("fixtures/bep3/v1/bencode/valid.bencode")?
+        let input = std.sys.Fs.read("../fixtures/bep3/v1/bencode/valid.bencode")?
         assert input.len() == 37
         let doc = parse(input, .{})?
         assert doc.nodes.len() == 11
@@ -25,7 +25,7 @@ test "valid fixture yields the expected preorder arena" {
 @target(os: "linux")
 test "valid fixture container encoders reproduce the input" {
     provide { std.sys.SystemFs } {
-        let input = std.sys.Fs.read("fixtures/bep3/v1/bencode/valid.bencode")?
+        let input = std.sys.Fs.read("../fixtures/bep3/v1/bencode/valid.bencode")?
         let doc = parse(input, .{})?
         let entries = input[doc.nodes[0].payload_start..doc.nodes[0].payload_end]
         assert encode_dictionary(entries, .{})? == input
@@ -56,7 +56,7 @@ test "invalid fixtures report the expected error category" {
         wanted.push(Error.Trailing { at: 3 })
         wanted.push(Error.Invalid { at: 2 })
         for i in 0..names.len() {
-            let input = std.sys.Fs.read(std.path.join("fixtures/bep3/v1/bencode/", names[i]))?
+            let input = std.sys.Fs.read(std.path.join("../fixtures/bep3/v1/bencode/", names[i]))?
             let error = try { let _ = parse(input, .{})?; Error.Invalid { at: 0 } } catch { err => err }
             assert error == wanted[i]
         }
@@ -66,7 +66,7 @@ test "invalid fixtures report the expected error category" {
 @target(os: "linux")
 test "limits apply before any allocation" {
     provide { std.sys.SystemFs } {
-        let input = std.sys.Fs.read("fixtures/bep3/v1/bencode/valid.bencode")?
+        let input = std.sys.Fs.read("../fixtures/bep3/v1/bencode/valid.bencode")?
         let no_nodes = try { let _ = parse(input, .{ max_nodes: 0 })?; false } catch { Error.Limit { .. } => true, _ => ? }
         let short = try { let _ = parse(input, .{ max_string: 3 })?; false } catch { Error.Limit { at } => at == 29, _ => ? }
         let tiny = try { let _ = parse(input, .{ max_bytes: 1 })?; false } catch { Error.Limit { at } => at == 0, _ => ? }

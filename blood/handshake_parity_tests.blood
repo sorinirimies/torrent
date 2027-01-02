@@ -5,7 +5,7 @@ namespace torrent.peer_wire
 @target(os: "linux")
 test "BEP3 shared v1 handshake fixture" {
     provide { std.sys.SystemFs } {
-        let bytes = std.sys.Fs.read("fixtures/bep3/v1/handshake.bin")?
+        let bytes = std.sys.Fs.read("../fixtures/bep3/v1/handshake.bin")?
         assert bytes.len() == 68
         for i in 0..68 { assert decode_handshake(bytes.view_of()[0..i]) is .NeedMore }
         let .Ready { handshake, consumed } = decode_handshake(bytes) else { assert false; return }

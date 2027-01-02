@@ -16,4 +16,8 @@ asan-blood:
 parity:
     nu scripts/check.nu parity
 
+coverage-rust:
+    nu scripts/coverage.nu
+
+[parallel]
 check-all: check-rust check-blood

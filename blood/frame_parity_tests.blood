@@ -3,8 +3,8 @@ namespace torrent.peer_wire
 @target(os: "linux")
 test "BEP3 shared v1 frame fixtures" {
     provide { std.sys.SystemFs } {
-        let stream = std.sys.Fs.read("fixtures/bep3/v1/frames/stream.bin")?
-        let unknown = std.sys.Fs.read("fixtures/bep3/v1/frames/unknown.bin")?
+        let stream = std.sys.Fs.read("../fixtures/bep3/v1/frames/stream.bin")?
+        let unknown = std.sys.Fs.read("../fixtures/bep3/v1/frames/unknown.bin")?
         assert stream.len() == 25
         assert decode_frame(stream, 12) is .Ready { message: .KeepAlive, consumed: 4 }
         assert decode_frame(stream.view_of()[4..25], 12) is .Ready { message: .Unchoke, consumed: 5 }
