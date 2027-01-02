@@ -7,7 +7,7 @@ Both libraries target the same protocol and media-read contracts. Neither depend
 ## Layout
 
 - `rust/`: standalone Cargo workspace for `torrent-rs`.
-- `blood/`: standalone Blood package, `torrent_blood`.
+- `blood/`: standalone Blood package `torrent` (namespaces `torrent.*`).
 - `fixtures/`: authored fixtures shared by both test suites.
 
 ## Verify

@@ -24,10 +24,10 @@ TCP callers provide Blood's `Net` and `Tasks` services and must discard sockets 
 ## Install
 
 ```sh
-blood pkg add https://github.com/sorinirimies/torrent --branch=main --path=blood --name=torrent_blood --caps=Net,Scheduler
+blood pkg add https://github.com/sorinirimies/torrent --branch=main --path=blood --name=torrent --caps=Net,Scheduler
 ```
 
-Blood 0.0.29 restricts fetched dependency names to lowercase letters, digits, and underscores, so the manifest and dependency identifier use `torrent_blood`. Public source namespaces remain `torrent.*`. Run the install command against a branch that contains the split layout.
+The package is named `torrent`, matching the `torrent.*` namespaces a fetched package must declare. Verified by installing this subdirectory from `main` and running `blood check` in a fresh project.
 
 The capability grant is required to type-check the transport module when installed as a dependency.
 
